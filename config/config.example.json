@@ -1,0 +1,41 @@
+{
+  "http": {
+    "port": 8080,
+    "basePath": "/api/auth",
+    "clientTimeoutMs": 10000
+  },
+  "cookie": {
+    "name": "__Secure-auth_rt",
+    "maxAgeSeconds": 2592000
+  },
+  "apps": {
+    "pathfinder": {
+      "hosts": ["pathfinder.example.com"],
+      "region": "eu-west-1",
+      "userPoolId": "eu-west-1_PERSONAL",
+      "cognitoDomain": "https://login.example.com",
+      "clientId": "pathfinder-client-id",
+      "redirectUri": "https://pathfinder.example.com/auth/callback",
+      "logoutUri": "https://pathfinder.example.com/",
+      "scopes": ["openid", "email", "profile"]
+    },
+    "cosucce": {
+      "hosts": ["cosucce.example.com"],
+      "region": "eu-west-1",
+      "userPoolId": "eu-west-1_PERSONAL",
+      "cognitoDomain": "https://login.example.com",
+      "clientId": "cosucce-client-id",
+      "redirectUri": "https://cosucce.example.com/auth/callback",
+      "logoutUri": "https://cosucce.example.com/"
+    },
+    "external-app": {
+      "hosts": ["external.example.com"],
+      "region": "eu-west-1",
+      "userPoolId": "eu-west-1_EXTERNAL",
+      "cognitoDomain": "https://login-external.example.com",
+      "clientId": "external-client-id",
+      "redirectUri": "https://external.example.com/auth/callback",
+      "logoutUri": "https://external.example.com/"
+    }
+  }
+}
