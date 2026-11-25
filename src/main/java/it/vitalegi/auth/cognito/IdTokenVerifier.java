@@ -1,7 +1,7 @@
 package it.vitalegi.auth.cognito;
 
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.auth.JWTOptions;
@@ -9,7 +9,6 @@ import io.vertx.ext.auth.User;
 import io.vertx.ext.auth.authentication.TokenCredentials;
 import io.vertx.ext.auth.jwt.JWTAuth;
 import io.vertx.ext.auth.jwt.JWTAuthOptions;
-import io.vertx.ext.web.client.HttpResponse;
 import io.vertx.ext.web.client.WebClient;
 import it.vitalegi.auth.config.AppProfile;
 
@@ -33,14 +32,13 @@ public class IdTokenVerifier {
     static final Duration MIN_REFRESH_INTERVAL = Duration.ofMinutes(5);
     private static final System.Logger log = System.getLogger(IdTokenVerifier.class.getName());
 
-    private record CachedKeys(JWTAuth auth, Instant fetchedAt) {
-    }
-
     private final Vertx vertx;
     private final WebClient client;
     private final Duration timeout;
     private final Clock clock;
-    private final Map<String, CachedKeys> cache = new ConcurrentHashMap<>();
+    private final Map<String, JWTAuth> cache = new ConcurrentHashMap<>();
+    private final Map<String, Instant> lastFetchAttempt = new ConcurrentHashMap<>();
+    private final Map<String, Future<JWTAuth>> inFlight = new ConcurrentHashMap<>();
 
     public IdTokenVerifier(Vertx vertx, WebClient client, Duration timeout, Clock clock) {
         this.vertx = vertx;
@@ -49,23 +47,54 @@ public class IdTokenVerifier {
         this.clock = clock;
     }
 
-    /** Returns the token claims, or empty if the token is not a valid id token for {@code app}. */
+    /**
+     * Returns the token claims, or empty if the token is not a valid id token for {@code app}.
+     *
+     * @throws CognitoException if the keys of the pool were never loaded and cannot be fetched
+     */
     public Optional<JsonObject> verify(AppProfile app, String idToken) {
-        CachedKeys keys = cache.get(app.issuer());
+        JWTAuth keys = cache.get(app.issuer());
         if (keys == null) {
-            keys = fetch(app);
+            keys = load(app);
         }
         Optional<JsonObject> claims = tryVerify(keys, app, idToken);
-        if (claims.isEmpty() && keys.fetchedAt().plus(MIN_REFRESH_INTERVAL).isBefore(clock.instant())) {
-            claims = tryVerify(fetch(app), app, idToken);
+        if (claims.isEmpty() && refetchAllowed(app.issuer())) {
+            try {
+                claims = tryVerify(load(app), app, idToken);
+            } catch (CognitoException e) {
+                // keep the known keys: the token is just treated as invalid
+                log.log(System.Logger.Level.WARNING, "JWKS refresh failed for {0}: {1}", app.issuer(), e.getMessage());
+            }
         }
         return claims;
     }
 
-    private Optional<JsonObject> tryVerify(CachedKeys keys, AppProfile app, String token) {
+    private boolean refetchAllowed(String issuer) {
+        Instant last = lastFetchAttempt.get(issuer);
+        return last == null || last.plus(MIN_REFRESH_INTERVAL).isBefore(clock.instant());
+    }
+
+    /** Fetches the keys; concurrent callers for the same issuer share one request. */
+    private JWTAuth load(AppProfile app) {
+        String issuer = app.issuer();
+        Future<JWTAuth> fetch = inFlight.computeIfAbsent(issuer, k -> {
+            lastFetchAttempt.put(issuer, clock.instant());
+            return fetch(app);
+        });
+        fetch.onComplete(ar -> inFlight.remove(issuer, fetch));
+        try {
+            return fetch.await();
+        } catch (CognitoException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new CognitoException("JWKS fetch from " + app.jwksUri() + " failed: " + e.getMessage(), e);
+        }
+    }
+
+    private Optional<JsonObject> tryVerify(JWTAuth keys, AppProfile app, String token) {
         User user;
         try {
-            user = keys.auth().authenticate(new TokenCredentials(token)).await();
+            user = keys.authenticate(new TokenCredentials(token)).await();
         } catch (Exception e) {
             log.log(System.Logger.Level.DEBUG, "id token rejected for {0}: {1}", app.name(), e.getMessage());
             return Optional.empty();
@@ -91,25 +120,27 @@ public class IdTokenVerifier {
         return List.of();
     }
 
-    private CachedKeys fetch(AppProfile app) {
-        HttpResponse<Buffer> response = client.getAbs(app.jwksUri())
+    private Future<JWTAuth> fetch(AppProfile app) {
+        return client.getAbs(app.jwksUri())
                 .timeout(timeout.toMillis())
                 .send()
-                .await();
-        if (response.statusCode() != 200) {
-            throw new CognitoException(response.statusCode(), "jwks_unavailable",
-                    "JWKS endpoint answered " + response.statusCode());
-        }
-        JsonArray keys = response.bodyAsJsonObject().getJsonArray("keys", new JsonArray());
-        JWTAuthOptions options = new JWTAuthOptions()
-                .setJWTOptions(new JWTOptions().setIssuer(app.issuer()).setLeeway(30));
-        keys.stream()
-                .map(JsonObject.class::cast)
-                .filter(k -> "RSA".equals(k.getString("kty")))
-                .forEach(options::addJwk);
-        CachedKeys cached = new CachedKeys(JWTAuth.create(vertx, options), clock.instant());
-        cache.put(app.issuer(), cached);
-        log.log(System.Logger.Level.INFO, "loaded {0} signing keys for {1}", options.getJwks().size(), app.issuer());
-        return cached;
+                .map(response -> {
+                    if (response.statusCode() != 200) {
+                        throw new CognitoException(response.statusCode() >= 500 ? 0 : response.statusCode(),
+                                "jwks_unavailable", "JWKS endpoint answered " + response.statusCode());
+                    }
+                    JsonArray keys = response.bodyAsJsonObject().getJsonArray("keys", new JsonArray());
+                    JWTAuthOptions options = new JWTAuthOptions()
+                            .setJWTOptions(new JWTOptions().setIssuer(app.issuer()).setLeeway(30));
+                    keys.stream()
+                            .map(JsonObject.class::cast)
+                            .filter(k -> "RSA".equals(k.getString("kty")))
+                            .forEach(options::addJwk);
+                    JWTAuth cached = JWTAuth.create(vertx, options);
+                    cache.put(app.issuer(), cached);
+                    log.log(System.Logger.Level.INFO, "loaded {0} signing keys for {1}",
+                            String.valueOf(options.getJwks().size()), app.issuer());
+                    return cached;
+                });
     }
 }
