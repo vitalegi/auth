@@ -3,10 +3,13 @@ package it.vitalegi.auth.config;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Cognito settings for a single application. The profile is selected by matching the
@@ -32,6 +35,8 @@ public record AppProfile(
         String redirectUri,
         String logoutUri,
         List<String> scopes) {
+
+    private static final Set<String> LOOPBACK = Set.of("localhost", "127.0.0.1", "[::1]");
 
     public String tokenEndpoint() {
         return cognitoDomain + "/oauth2/token";
@@ -67,16 +72,51 @@ public record AppProfile(
             issuer = "https://cognito-idp." + region + ".amazonaws.com/" + poolId;
         }
         List<String> scopes = strings(json.getJsonArray("scopes", new JsonArray().add("openid").add("email").add("profile")));
+        String cognitoDomain = required(name, json, "cognitoDomain");
+        String redirectUri = required(name, json, "redirectUri");
+        String logoutUri = required(name, json, "logoutUri");
+
+        url(name, "cognitoDomain", cognitoDomain);
+        url(name, "issuer", issuer);
+        onAppHost(name, "redirectUri", url(name, "redirectUri", redirectUri), hosts);
+        onAppHost(name, "logoutUri", url(name, "logoutUri", logoutUri), hosts);
+
         return new AppProfile(
                 name,
                 hosts,
-                stripTrailingSlash(required(name, json, "cognitoDomain")),
+                stripTrailingSlash(cognitoDomain),
                 required(name, json, "clientId"),
                 Optional.ofNullable(json.getString("clientSecret")).filter(s -> !s.isBlank()),
                 stripTrailingSlash(issuer),
-                required(name, json, "redirectUri"),
-                required(name, json, "logoutUri"),
+                redirectUri,
+                logoutUri,
                 scopes);
+    }
+
+    /** Absolute http(s) URL; plain http is accepted only on loopback, for local development. */
+    private static URI url(String app, String key, String value) {
+        URI uri;
+        try {
+            uri = new URI(value);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("apps." + app + "." + key + " is not a valid URL: " + value);
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (uri.getHost() == null || !(scheme.equals("https") || scheme.equals("http"))) {
+            throw new IllegalArgumentException("apps." + app + "." + key + " is not a valid URL: " + value);
+        }
+        if (scheme.equals("http") && !LOOPBACK.contains(uri.getHost().toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("apps." + app + "." + key + " must use https: " + value);
+        }
+        return uri;
+    }
+
+    private static void onAppHost(String app, String key, URI uri, List<String> hosts) {
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        if (!hosts.contains(host)) {
+            throw new IllegalArgumentException("apps." + app + "." + key + " points to " + host
+                    + ", which is not one of the app hosts " + hosts);
+        }
     }
 
     private static String required(String app, JsonObject json, String key) {

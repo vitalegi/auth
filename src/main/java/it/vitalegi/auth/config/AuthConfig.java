@@ -30,7 +30,7 @@ public record AuthConfig(
     public static AuthConfig fromJson(JsonObject json) {
         JsonObject http = json.getJsonObject("http", new JsonObject());
         JsonObject cookie = json.getJsonObject("cookie", new JsonObject());
-        String basePath = http.getString("basePath", "/api/auth");
+        String basePath = normalizePath(http.getString("basePath", "/api/auth"));
 
         JsonObject appsJson = json.getJsonObject("apps", new JsonObject());
         List<AppProfile> apps = appsJson.fieldNames().stream()
@@ -40,16 +40,40 @@ public record AuthConfig(
         if (apps.isEmpty()) {
             throw new IllegalArgumentException("at least one app must be configured under 'apps'");
         }
+        String cookieName = cookie.getString("name", "__Secure-auth_rt");
+        String cookiePath = cookie.containsKey("path") ? normalizePath(cookie.getString("path")) : basePath;
+        if (cookieName.startsWith("__Host-") && !cookiePath.equals("/")) {
+            // browsers reject __Host- cookies whose Path is not /
+            throw new IllegalArgumentException("a __Host- cookie requires cookie.path = \"/\"");
+        }
         AuthConfig config = new AuthConfig(
                 http.getInteger("port", 8080),
                 basePath,
-                cookie.getString("name", "__Secure-auth_rt"),
-                cookie.getString("path", basePath),
-                Duration.ofSeconds(cookie.getLong("maxAgeSeconds", Duration.ofDays(30).toSeconds())),
-                Duration.ofMillis(http.getLong("clientTimeoutMs", 10_000L)),
+                cookieName,
+                cookiePath,
+                Duration.ofSeconds(positive("cookie.maxAgeSeconds", cookie.getLong("maxAgeSeconds", Duration.ofDays(30).toSeconds()))),
+                Duration.ofMillis(positive("http.clientTimeoutMs", http.getLong("clientTimeoutMs", 10_000L))),
                 apps);
         config.profilesByHost(); // fail fast on duplicated hosts
         return config;
+    }
+
+    private static String normalizePath(String path) {
+        String p = path.trim();
+        if (!p.startsWith("/")) {
+            p = "/" + p;
+        }
+        while (p.length() > 1 && p.endsWith("/")) {
+            p = p.substring(0, p.length() - 1);
+        }
+        return p;
+    }
+
+    private static long positive(String key, long value) {
+        if (value <= 0) {
+            throw new IllegalArgumentException(key + " must be positive");
+        }
+        return value;
     }
 
     public Map<String, AppProfile> profilesByHost() {
