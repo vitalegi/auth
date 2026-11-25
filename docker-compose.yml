@@ -2,7 +2,7 @@
 services:
   auth:
     build: .
-    image: auth:latest
+    image: ${AUTH_IMAGE:-auth:latest}
     container_name: auth
     restart: unless-stopped
     read_only: true
@@ -15,7 +15,7 @@ services:
     tmpfs:
       - /tmp:size=16m,mode=1777
     volumes:
-      - ./config/config.json:/config/config.json:ro
+      - ${AUTH_CONFIG_FILE:-./config/config.json}:/config/config.json:ro
     expose:
       - "8080"
     healthcheck:
