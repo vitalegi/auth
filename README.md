@@ -69,6 +69,7 @@ File JSON indicato da `AUTH_CONFIG` (default `/config/config.json`). Le system p
 - `clientSecret` è facoltativo, solo per client confidenziali; con PKCE e client pubblico non serve.
 - `cookie.path` vale di default `basePath`, così il cookie viaggia solo verso questo servizio.
 - `cookie.maxAgeSeconds` va allineato alla validità del refresh token impostata sull'app client.
+- La config viene validata all'avvio: URL `https` (salvo loopback), `redirectUri` e `logoutUri` sugli host dell'app. Se non è valida il processo termina.
 - Le app che condividono il pool condividono anche la cache delle JWKS. L'app con utenti esterni punta semplicemente a un altro `userPoolId`/`cognitoDomain`.
 - Su ogni app client di Cognito vanno registrati `redirectUri` come callback URL e `logoutUri` come sign-out URL.
 
@@ -103,18 +104,34 @@ JwtDecoder jwtDecoder() {
 }
 ```
 
+## Client per i frontend
+
+[`client/`](client/README.md) contiene `@vitalegi/auth-client`: login PKCE, refresh, logout e un `fetch` autenticato con retry su 401. Sostituisce `useAuthStore`/PKCE/`apiClient` duplicati nelle app.
+
 ## Build e deploy
 
 ```bash
 mvn package                  # test + target/auth.jar
 docker compose up -d --build
+scripts/smoke-test.sh        # avvia il container con l'hardening del compose e lo verifica
 ```
+
+`docker-compose.yml` accetta `AUTH_IMAGE` e `AUTH_CONFIG_FILE` per scegliere immagine e file di config.
+La CI (`.github/workflows/ci.yml`) esegue i test del servizio, quelli del client e lo smoke test dell'immagine.
 
 [`docker-compose.yml`](docker-compose.yml) applica lo stesso hardening degli altri stack: `read_only`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit` basso, `tmpfs` su `/tmp`, healthcheck e `restart: unless-stopped`.
 
 ## Test
 
-`mvn test`. I test avviano il verticle vero e usano WireMock al posto di Cognito, con una chiave RSA generata al volo per le JWKS. Coprono callback, refresh (incluse rotazione, revoca e Cognito giù), logout, `/me` (token di un'altra app, access token, scaduti, firmati con un'altra chiave), host sconosciuti e richieste cross-origin.
+Lo sviluppo segue il TDD.
+
+- `mvn test`: i test d'integrazione avviano il verticle vero con WireMock al posto di Cognito e una chiave RSA generata al volo; `AuthConfigTest` copre la validazione della config; `IdTokenVerifierTest` la cache JWKS (rotazione, deduplica, JWKS irraggiungibile) con un clock finto.
+- `cd client && npm test`: client npm.
+- `scripts/smoke-test.sh`: immagine Docker.
+
+## Assunzioni
+
+Le decisioni ancora da confermare sono elencate in [`docs/ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), ognuna con una issue.
 
 ## Limiti accettati
 
