@@ -19,7 +19,8 @@ class AuthConfigTest {
 
         assertThat(config.port()).isEqualTo(8080);
         assertThat(config.basePath()).isEqualTo("/api/auth");
-        assertThat(config.cookieName()).isEqualTo("__Secure-auth_rt");
+        assertThat(config.refreshCookieName()).isEqualTo("__Secure-auth_rt");
+        assertThat(config.idCookieName()).isEqualTo("__Secure-auth_id");
         assertThat(config.cookiePath()).isEqualTo("/api/auth");
         assertThat(config.cookieMaxAge()).isEqualTo(Duration.ofDays(30));
         assertThat(config.httpTimeout()).isEqualTo(Duration.ofSeconds(10));
@@ -138,12 +139,25 @@ class AuthConfigTest {
     @Test
     void hostPrefixedCookieRequiresRootPath() {
         JsonObject json = new JsonObject()
-                .put("cookie", new JsonObject().put("name", "__Host-rt"))
+                .put("cookie", new JsonObject().put("refreshTokenName", "__Host-rt"))
                 .put("apps", new JsonObject().put("pf", app("pf.example.com")));
         assertThatThrownBy(() -> AuthConfig.fromJson(json)).hasMessageContaining("__Host-");
 
         json.getJsonObject("cookie").put("path", "/");
         assertThat(AuthConfig.fromJson(json).cookiePath()).isEqualTo("/");
+
+        JsonObject idCookie = new JsonObject()
+                .put("cookie", new JsonObject().put("idTokenName", "__Host-id"))
+                .put("apps", new JsonObject().put("pf", app("pf.example.com")));
+        assertThatThrownBy(() -> AuthConfig.fromJson(idCookie)).hasMessageContaining("__Host-");
+    }
+
+    @Test
+    void cookieNamesMustDiffer() {
+        JsonObject json = new JsonObject()
+                .put("cookie", new JsonObject().put("refreshTokenName", "same").put("idTokenName", "same"))
+                .put("apps", new JsonObject().put("pf", app("pf.example.com")));
+        assertThatThrownBy(() -> AuthConfig.fromJson(json)).hasMessageContaining("cookie");
     }
 
     @Test

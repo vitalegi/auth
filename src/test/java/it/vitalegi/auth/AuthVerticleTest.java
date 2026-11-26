@@ -1,7 +1,7 @@
 package it.vitalegi.auth;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
-import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Future;
 import io.vertx.core.ThreadingModel;
@@ -31,13 +31,16 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
-import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -53,12 +56,13 @@ class AuthVerticleTest {
     private static final String COSUCCE = "cosucce.test";
     private static final String PF_CLIENT = "pf-client";
     private static final String CO_CLIENT = "co-client";
-    private static final String COOKIE = "__Secure-auth_rt";
+    private static final String RT_COOKIE = "__Secure-auth_rt";
+    private static final String ID_COOKIE = "__Secure-auth_id";
 
     private static WireMockServer cognito;
     private static KeyPair keys;
-    private static JWTAuth signer;
 
+    private JWTAuth signer;
     private Vertx vertx;
     private WebClient client;
     private int port;
@@ -86,11 +90,7 @@ class AuthVerticleTest {
                 .withBody(new JsonObject().put("keys", new JsonArray().add(jwk("kid1", (RSAPublicKey) keys.getPublic()))).encode())));
 
         vertx = Vertx.vertx();
-        String pem = "-----BEGIN PRIVATE KEY-----\n"
-                + Base64.getMimeEncoder().encodeToString(keys.getPrivate().getEncoded())
-                + "\n-----END PRIVATE KEY-----";
-        signer = JWTAuth.create(vertx, new JWTAuthOptions()
-                .addPubSecKey(new PubSecKeyOptions().setAlgorithm("RS256").setBuffer(pem).setId("kid1")));
+        signer = signer(vertx, keys);
 
         try (ServerSocket socket = new ServerSocket(0)) {
             port = socket.getLocalPort();
@@ -136,9 +136,12 @@ class AuthVerticleTest {
         assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
     }
 
+    // --- callback ------------------------------------------------------------------------------------
+
     @Test
-    void callbackExchangesCodeAndSetsCookie() throws Exception {
-        cognito.stubFor(post("/oauth2/token").willReturn(tokenResponse(true)));
+    void callbackReturnsAccessTokenAndPutsTheOthersInCookies() throws Exception {
+        String idToken = idToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(600));
+        cognito.stubFor(post("/oauth2/token").willReturn(tokenResponse(idToken, true)));
 
         HttpResponse<Buffer> response = await(request("POST", PATHFINDER, "/api/auth/callback")
                 .putHeader("Origin", "https://" + PATHFINDER)
@@ -146,14 +149,19 @@ class AuthVerticleTest {
 
         assertThat(response.statusCode()).isEqualTo(200);
         JsonObject body = response.bodyAsJsonObject();
+        assertThat(body.fieldNames()).containsExactlyInAnyOrder("access_token", "expires_in", "token_type");
         assertThat(body.getString("access_token")).isEqualTo("new-access");
-        assertThat(body.getString("id_token")).isEqualTo("new-id");
-        assertThat(body.containsKey("refresh_token")).isFalse();
 
-        String cookie = singleCookie(response);
-        assertThat(cookie).startsWith(COOKIE + "=new-refresh;")
+        assertThat(cookie(response, RT_COOKIE)).hasValueSatisfying(c -> assertThat(c)
+                .startsWith(RT_COOKIE + "=new-refresh;")
                 .containsIgnoringCase("httponly")
-                .contains("Path=/api/auth", "Secure", "SameSite=Strict", "Max-Age=2592000");
+                .contains("Path=/api/auth", "Secure", "SameSite=Strict", "Max-Age=2592000"));
+        assertThat(cookie(response, ID_COOKIE)).hasValueSatisfying(c -> assertThat(c)
+                .startsWith(ID_COOKIE + "=" + idToken + ";")
+                .containsIgnoringCase("httponly")
+                .contains("Path=/api/auth", "Secure", "SameSite=Strict"));
+        assertThat(maxAge(cookie(response, ID_COOKIE).orElseThrow()))
+                .as("the id token cookie lives as long as the id token").isBetween(590L, 600L);
 
         cognito.verify(postRequestedFor(urlEqualTo("/oauth2/token"))
                 .withRequestBody(containing("grant_type=authorization_code"))
@@ -161,6 +169,16 @@ class AuthVerticleTest {
                 .withRequestBody(containing("code=the-code"))
                 .withRequestBody(containing("code_verifier=the-verifier"))
                 .withRequestBody(containing("redirect_uri=https%3A%2F%2F" + PATHFINDER + "%2Fauth%2Fcallback")));
+    }
+
+    @Test
+    void idTokenCookieFallsBackToTheTokenLifetimeOfTheResponse() throws Exception {
+        cognito.stubFor(post("/oauth2/token").willReturn(tokenResponse("not-a-jwt", false)));
+
+        HttpResponse<Buffer> response = await(request("POST", PATHFINDER, "/api/auth/callback")
+                .sendJsonObject(new JsonObject().put("code", "c").put("code_verifier", "v")));
+
+        assertThat(maxAge(cookie(response, ID_COOKIE).orElseThrow())).isEqualTo(3600L);
     }
 
     @Test
@@ -173,8 +191,7 @@ class AuthVerticleTest {
 
     @Test
     void callbackWithInvalidCodeReturnsCognitoError() throws Exception {
-        cognito.stubFor(post("/oauth2/token").willReturn(aResponse().withStatus(400)
-                .withHeader("Content-Type", "application/json").withBody("{\"error\":\"invalid_grant\"}")));
+        cognito.stubFor(post("/oauth2/token").willReturn(oauthError(400, "invalid_grant")));
 
         HttpResponse<Buffer> response = await(request("POST", PATHFINDER, "/api/auth/callback")
                 .sendJsonObject(new JsonObject().put("code", "bad").put("code_verifier", "v")));
@@ -188,17 +205,19 @@ class AuthVerticleTest {
     void crossOriginRequestsAreRejected() throws Exception {
         HttpResponse<Buffer> response = await(request("POST", PATHFINDER, "/api/auth/refresh")
                 .putHeader("Origin", "https://evil.test")
-                .putHeader("Cookie", COOKIE + "=rt")
+                .putHeader("Cookie", RT_COOKIE + "=rt")
                 .send());
         assertThat(response.statusCode()).isEqualTo(403);
 
         response = await(request("GET", PATHFINDER, "/api/auth/logout")
                 .putHeader("Sec-Fetch-Site", "cross-site")
-                .putHeader("Cookie", COOKIE + "=rt")
+                .putHeader("Cookie", RT_COOKIE + "=rt")
                 .send());
         assertThat(response.statusCode()).isEqualTo(403);
         cognito.verify(0, postRequestedFor(urlEqualTo("/oauth2/revoke")));
     }
+
+    // --- refresh -------------------------------------------------------------------------------------
 
     @Test
     void refreshWithoutCookieIsUnauthorized() throws Exception {
@@ -208,17 +227,19 @@ class AuthVerticleTest {
     }
 
     @Test
-    void refreshReturnsNewTokensAndKeepsCookie() throws Exception {
-        cognito.stubFor(post("/oauth2/token").willReturn(tokenResponse(false)));
+    void refreshReturnsNewAccessTokenAndRenewsTheIdTokenCookie() throws Exception {
+        String idToken = idToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(3600));
+        cognito.stubFor(post("/oauth2/token").willReturn(tokenResponse(idToken, false)));
 
         HttpResponse<Buffer> response = await(request("POST", PATHFINDER, "/api/auth/refresh")
                 .putHeader("Origin", "https://" + PATHFINDER)
-                .putHeader("Cookie", COOKIE + "=old-refresh")
+                .putHeader("Cookie", RT_COOKIE + "=old-refresh")
                 .send());
 
         assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.bodyAsJsonObject().getString("access_token")).isEqualTo("new-access");
-        assertThat(response.cookies()).isEmpty();
+        assertThat(response.bodyAsJsonObject().fieldNames()).containsExactlyInAnyOrder("access_token", "expires_in", "token_type");
+        assertThat(cookie(response, ID_COOKIE)).hasValueSatisfying(c -> assertThat(c).startsWith(ID_COOKIE + "=" + idToken + ";"));
+        assertThat(cookie(response, RT_COOKIE)).as("no rotation: refresh cookie untouched").isEmpty();
         cognito.verify(postRequestedFor(urlEqualTo("/oauth2/token"))
                 .withRequestBody(containing("grant_type=refresh_token"))
                 .withRequestBody(containing("refresh_token=old-refresh"))
@@ -227,54 +248,55 @@ class AuthVerticleTest {
 
     @Test
     void refreshUpdatesCookieWhenTokenIsRotated() throws Exception {
-        cognito.stubFor(post("/oauth2/token").willReturn(tokenResponse(true)));
+        cognito.stubFor(post("/oauth2/token").willReturn(tokenResponse("id", true)));
 
         HttpResponse<Buffer> response = await(request("POST", PATHFINDER, "/api/auth/refresh")
-                .putHeader("Cookie", COOKIE + "=old-refresh")
+                .putHeader("Cookie", RT_COOKIE + "=old-refresh")
                 .send());
 
         assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(singleCookie(response)).startsWith(COOKIE + "=new-refresh;");
+        assertThat(cookie(response, RT_COOKIE)).hasValueSatisfying(c -> assertThat(c).startsWith(RT_COOKIE + "=new-refresh;"));
     }
 
     @Test
-    void refreshWithRevokedTokenClearsCookie() throws Exception {
-        cognito.stubFor(post("/oauth2/token").willReturn(aResponse().withStatus(400)
-                .withHeader("Content-Type", "application/json").withBody("{\"error\":\"invalid_grant\"}")));
+    void refreshWithRevokedTokenClearsBothCookies() throws Exception {
+        cognito.stubFor(post("/oauth2/token").willReturn(oauthError(400, "invalid_grant")));
 
         HttpResponse<Buffer> response = await(request("POST", PATHFINDER, "/api/auth/refresh")
-                .putHeader("Cookie", COOKIE + "=revoked")
+                .putHeader("Cookie", RT_COOKIE + "=revoked")
                 .send());
 
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.bodyAsJsonObject().getString("error")).isEqualTo("invalid_grant");
-        assertThat(singleCookie(response)).startsWith(COOKIE + "=;").contains("Max-Age=0");
+        assertCleared(response);
     }
 
     @Test
-    void refreshWhenCognitoIsDownIsBadGatewayAndKeepsCookie() throws Exception {
+    void refreshWhenCognitoIsDownIsBadGatewayAndKeepsCookies() throws Exception {
         cognito.stubFor(post("/oauth2/token").willReturn(aResponse().withStatus(503)));
 
         HttpResponse<Buffer> response = await(request("POST", PATHFINDER, "/api/auth/refresh")
-                .putHeader("Cookie", COOKIE + "=rt")
+                .putHeader("Cookie", RT_COOKIE + "=rt")
                 .send());
 
         assertThat(response.statusCode()).isEqualTo(502);
         assertThat(response.cookies()).isEmpty();
     }
 
+    // --- logout --------------------------------------------------------------------------------------
+
     @Test
-    void logoutRevokesTokenClearsCookieAndRedirectsToHostedUi() throws Exception {
+    void logoutRevokesTokenClearsCookiesAndRedirectsToHostedUi() throws Exception {
         cognito.stubFor(post("/oauth2/revoke").willReturn(aResponse().withStatus(200)));
 
         HttpResponse<Buffer> response = await(request("GET", PATHFINDER, "/api/auth/logout")
-                .putHeader("Cookie", COOKIE + "=the-refresh")
+                .putHeader("Cookie", RT_COOKIE + "=the-refresh; " + ID_COOKIE + "=the-id")
                 .send());
 
         assertThat(response.statusCode()).isEqualTo(302);
         assertThat(response.getHeader("Location")).isEqualTo(cognito.baseUrl()
                 + "/logout?client_id=" + PF_CLIENT + "&logout_uri=https%3A%2F%2F" + PATHFINDER + "%2F");
-        assertThat(singleCookie(response)).startsWith(COOKIE + "=;").contains("Max-Age=0", "Path=/api/auth");
+        assertCleared(response);
         cognito.verify(postRequestedFor(urlEqualTo("/oauth2/revoke"))
                 .withRequestBody(containing("token=the-refresh"))
                 .withRequestBody(containing("client_id=" + PF_CLIENT)));
@@ -285,22 +307,22 @@ class AuthVerticleTest {
         cognito.stubFor(post("/oauth2/revoke").willReturn(aResponse().withStatus(500)));
 
         HttpResponse<Buffer> response = await(request("POST", COSUCCE, "/api/auth/logout")
-                .putHeader("Cookie", COOKIE + "=the-refresh")
+                .putHeader("Cookie", RT_COOKIE + "=the-refresh")
                 .send());
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.bodyAsJsonObject().getString("logout_url"))
                 .startsWith(cognito.baseUrl() + "/logout?client_id=" + CO_CLIENT);
-        assertThat(singleCookie(response)).contains("Max-Age=0");
+        assertCleared(response);
     }
 
-    @Test
-    void meReturnsClaimsOfValidIdToken() throws Exception {
-        String token = idToken(PF_CLIENT, "id", Instant.now().plusSeconds(600));
+    // --- me ------------------------------------------------------------------------------------------
 
-        HttpResponse<Buffer> response = await(request("GET", PATHFINDER, "/api/auth/me")
-                .bearerTokenAuthentication(token)
-                .send());
+    @Test
+    void meReturnsTheUserOfTheIdTokenCookie() throws Exception {
+        HttpResponse<Buffer> response = me(PATHFINDER,
+                accessToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(600)),
+                idToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(600)));
 
         assertThat(response.statusCode()).isEqualTo(200);
         JsonObject body = response.bodyAsJsonObject();
@@ -309,53 +331,60 @@ class AuthVerticleTest {
         assertThat(body.getString("email")).isEqualTo("user@example.com");
         assertThat(body.getJsonArray("groups")).containsExactly("admin");
 
-        // keys are cached: a second call does not hit the JWKS endpoint again
-        await(request("GET", PATHFINDER, "/api/auth/me").bearerTokenAuthentication(token).send());
+        // keys are cached: further calls do not hit the JWKS endpoint again
+        me(PATHFINDER, accessToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(600)),
+                idToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(600)));
         cognito.verify(1, getRequestedFor(urlEqualTo("/pool/.well-known/jwks.json")));
     }
 
     @Test
-    void meRejectsTokenOfAnotherApp() throws Exception {
-        String token = idToken(CO_CLIENT, "id", Instant.now().plusSeconds(600));
-        HttpResponse<Buffer> response = await(request("GET", PATHFINDER, "/api/auth/me")
-                .bearerTokenAuthentication(token).send());
-        assertThat(response.statusCode()).isEqualTo(401);
-    }
-
-    @Test
-    void meRejectsAccessTokensExpiredTokensAndMissingTokens() throws Exception {
-        String access = idToken(PF_CLIENT, "access", Instant.now().plusSeconds(600));
-        String expired = idToken(PF_CLIENT, "id", Instant.now().minusSeconds(600));
-
-        for (String token : List.of(access, expired, "not-a-jwt")) {
-            HttpResponse<Buffer> response = await(request("GET", PATHFINDER, "/api/auth/me")
-                    .bearerTokenAuthentication(token).send());
+    void meRequiresAValidAccessTokenOfTheApp() throws Exception {
+        String idToken = idToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(600));
+        List<String> invalid = List.of(
+                accessToken(CO_CLIENT, "user-1", Instant.now().plusSeconds(600)),   // another app
+                accessToken(PF_CLIENT, "user-1", Instant.now().minusSeconds(600)),  // expired
+                idToken,                                                            // not an access token
+                forgedAccessToken(),
+                "not-a-jwt");
+        for (String token : invalid) {
+            HttpResponse<Buffer> response = me(PATHFINDER, token, idToken);
             assertThat(response.statusCode()).as(token).isEqualTo(401);
+            assertThat(response.bodyAsJsonObject().getString("error")).isEqualTo("invalid_token");
         }
-        HttpResponse<Buffer> response = await(request("GET", PATHFINDER, "/api/auth/me").send());
+
+        HttpResponse<Buffer> response = await(request("GET", PATHFINDER, "/api/auth/me")
+                .putHeader("Cookie", ID_COOKIE + "=" + idToken).send());
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.bodyAsJsonObject().getString("error")).isEqualTo("missing_token");
     }
 
     @Test
-    void meRejectsTokenSignedWithUnknownKey() throws Exception {
-        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-        generator.initialize(2048);
-        KeyPair other = generator.generateKeyPair();
-        String pem = "-----BEGIN PRIVATE KEY-----\n"
-                + Base64.getMimeEncoder().encodeToString(other.getPrivate().getEncoded())
-                + "\n-----END PRIVATE KEY-----";
-        JWTAuth forger = JWTAuth.create(vertx, new JWTAuthOptions()
-                .addPubSecKey(new PubSecKeyOptions().setAlgorithm("RS256").setBuffer(pem).setId("kid1")));
-        String token = forger.generateToken(claims(PF_CLIENT, "id", Instant.now().plusSeconds(600)),
-                new JWTOptions().setAlgorithm("RS256"));
+    void meRequiresTheIdTokenCookieOfTheSameUserAndApp() throws Exception {
+        String access = accessToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(600));
 
-        HttpResponse<Buffer> response = await(request("GET", PATHFINDER, "/api/auth/me")
-                .bearerTokenAuthentication(token).send());
+        HttpResponse<Buffer> response = me(PATHFINDER, access, null);
         assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.bodyAsJsonObject().getString("error")).isEqualTo("missing_id_token");
+
+        for (String idToken : List.of(
+                idToken(PF_CLIENT, "user-2", Instant.now().plusSeconds(600)),   // another user
+                idToken(CO_CLIENT, "user-1", Instant.now().plusSeconds(600)),   // another app
+                idToken(PF_CLIENT, "user-1", Instant.now().minusSeconds(600)))) { // expired
+            response = me(PATHFINDER, access, idToken);
+            assertThat(response.statusCode()).isEqualTo(401);
+            assertThat(response.bodyAsJsonObject().getString("error")).isEqualTo("invalid_id_token");
+        }
     }
 
     // --- helpers -------------------------------------------------------------------------------------
+
+    private HttpResponse<Buffer> me(String host, String accessToken, String idToken) throws Exception {
+        HttpRequest<Buffer> request = request("GET", host, "/api/auth/me").bearerTokenAuthentication(accessToken);
+        if (idToken != null) {
+            request.putHeader("Cookie", ID_COOKIE + "=" + idToken);
+        }
+        return await(request.send());
+    }
 
     private HttpRequest<Buffer> request(String method, String host, String path) {
         HttpRequest<Buffer> request = "GET".equals(method)
@@ -374,10 +403,10 @@ class AuthVerticleTest {
                 .put("logoutUri", "https://" + host + "/");
     }
 
-    private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder tokenResponse(boolean withRefresh) {
+    private static ResponseDefinitionBuilder tokenResponse(String idToken, boolean withRefresh) {
         JsonObject body = new JsonObject()
                 .put("access_token", "new-access")
-                .put("id_token", "new-id")
+                .put("id_token", idToken)
                 .put("expires_in", 3600)
                 .put("token_type", "Bearer");
         if (withRefresh) {
@@ -386,22 +415,51 @@ class AuthVerticleTest {
         return aResponse().withHeader("Content-Type", "application/json").withBody(body.encode());
     }
 
-    private String idToken(String audience, String tokenUse, Instant expiry) {
-        return signer.generateToken(claims(audience, tokenUse, expiry), new JWTOptions().setAlgorithm("RS256"));
+    private static ResponseDefinitionBuilder oauthError(int status, String error) {
+        return aResponse().withStatus(status).withHeader("Content-Type", "application/json")
+                .withBody(new JsonObject().put("error", error).encode());
     }
 
-    private static JsonObject claims(String audience, String tokenUse, Instant expiry) {
+    private String idToken(String audience, String sub, Instant expiry) {
+        return signer.generateToken(baseClaims(sub, expiry)
+                .put("aud", audience)
+                .put("token_use", "id")
+                .put("email", "user@example.com")
+                .put("email_verified", true), new JWTOptions().setAlgorithm("RS256"));
+    }
+
+    private String accessToken(String clientId, String sub, Instant expiry) {
+        return signer.generateToken(baseClaims(sub, expiry)
+                .put("client_id", clientId)
+                .put("token_use", "access")
+                .put("scope", "openid email"), new JWTOptions().setAlgorithm("RS256"));
+    }
+
+    private String forgedAccessToken() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        return signer(vertx, generator.generateKeyPair()).generateToken(
+                baseClaims("user-1", Instant.now().plusSeconds(600))
+                        .put("client_id", PF_CLIENT).put("token_use", "access"),
+                new JWTOptions().setAlgorithm("RS256"));
+    }
+
+    private static JsonObject baseClaims(String sub, Instant expiry) {
         return new JsonObject()
                 .put("iss", cognito.baseUrl() + "/pool")
-                .put("aud", audience)
-                .put("sub", "user-1")
-                .put("token_use", tokenUse)
+                .put("sub", sub)
                 .put("cognito:username", "giorgio")
-                .put("email", "user@example.com")
-                .put("email_verified", true)
                 .put("cognito:groups", new JsonArray().add("admin"))
                 .put("iat", expiry.minusSeconds(3600).getEpochSecond())
                 .put("exp", expiry.getEpochSecond());
+    }
+
+    private static JWTAuth signer(Vertx vertx, KeyPair keyPair) {
+        String pem = "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getMimeEncoder().encodeToString(keyPair.getPrivate().getEncoded())
+                + "\n-----END PRIVATE KEY-----";
+        return JWTAuth.create(vertx, new JWTAuthOptions()
+                .addPubSecKey(new PubSecKeyOptions().setAlgorithm("RS256").setBuffer(pem).setId("kid1")));
     }
 
     private static JsonObject jwk(String kid, RSAPublicKey key) {
@@ -417,14 +475,29 @@ class AuthVerticleTest {
     private static String base64Url(BigInteger value) {
         byte[] bytes = value.toByteArray();
         if (bytes[0] == 0) {
-            bytes = java.util.Arrays.copyOfRange(bytes, 1, bytes.length);
+            bytes = Arrays.copyOfRange(bytes, 1, bytes.length);
         }
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    private static String singleCookie(HttpResponse<Buffer> response) {
-        assertThat(response.cookies()).hasSize(1);
-        return response.cookies().get(0);
+    private static Optional<String> cookie(HttpResponse<Buffer> response, String name) {
+        List<String> matching = response.cookies().stream().filter(c -> c.startsWith(name + "=")).toList();
+        assertThat(matching).as("Set-Cookie for " + name).hasSizeLessThanOrEqualTo(1);
+        return matching.stream().findFirst();
+    }
+
+    private static long maxAge(String cookie) {
+        Matcher m = Pattern.compile("Max-Age=(\\d+)").matcher(cookie);
+        assertThat(m.find()).as(cookie).isTrue();
+        return Long.parseLong(m.group(1));
+    }
+
+    private static void assertCleared(HttpResponse<Buffer> response) {
+        for (String name : List.of(RT_COOKIE, ID_COOKIE)) {
+            assertThat(cookie(response, name)).as(name).hasValueSatisfying(c -> assertThat(c)
+                    .startsWith(name + "=;")
+                    .contains("Max-Age=0", "Path=/api/auth"));
+        }
     }
 
     private static <T> T await(Future<T> future) throws Exception {

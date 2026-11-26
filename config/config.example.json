@@ -5,7 +5,8 @@
     "clientTimeoutMs": 10000
   },
   "cookie": {
-    "name": "__Secure-auth_rt",
+    "refreshTokenName": "__Secure-auth_rt",
+    "idTokenName": "__Secure-auth_id",
     "maxAgeSeconds": 2592000
   },
   "apps": {

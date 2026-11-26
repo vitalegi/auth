@@ -10,7 +10,7 @@ import io.vertx.core.net.HostAndPort;
 import io.vertx.ext.web.RoutingContext;
 import it.vitalegi.auth.cognito.CognitoClient;
 import it.vitalegi.auth.cognito.CognitoException;
-import it.vitalegi.auth.cognito.IdTokenVerifier;
+import it.vitalegi.auth.cognito.TokenVerifier;
 import it.vitalegi.auth.cognito.Tokens;
 import it.vitalegi.auth.config.AppProfile;
 import it.vitalegi.auth.config.AuthConfig;
@@ -19,7 +19,9 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import static java.lang.System.Logger.Level.WARNING;
@@ -34,13 +36,13 @@ public class AuthHandlers {
     private final AuthConfig config;
     private final Map<String, AppProfile> profilesByHost;
     private final CognitoClient cognito;
-    private final IdTokenVerifier idTokens;
+    private final TokenVerifier tokens;
 
-    public AuthHandlers(AuthConfig config, CognitoClient cognito, IdTokenVerifier idTokens) {
+    public AuthHandlers(AuthConfig config, CognitoClient cognito, TokenVerifier tokens) {
         this.config = config;
         this.profilesByHost = config.profilesByHost();
         this.cognito = cognito;
-        this.idTokens = idTokens;
+        this.tokens = tokens;
     }
 
     /**
@@ -90,7 +92,7 @@ public class AuthHandlers {
             cognitoError(ctx, app, e, 400);
             return;
         }
-        tokens.refreshToken().ifPresent(rt -> ctx.response().addCookie(refreshCookie(rt, config.cookieMaxAge().toSeconds())));
+        setSessionCookies(ctx, tokens);
         json(ctx, 200, tokens.toPublicJson());
     }
 
@@ -106,14 +108,13 @@ public class AuthHandlers {
             tokens = cognito.refresh(app, refreshToken.get());
         } catch (CognitoException e) {
             if (e.rejected()) {
-                // expired or revoked: the cookie is useless, drop it
-                ctx.response().addCookie(expiredCookie());
+                // expired or revoked: the session is over
+                clearSessionCookies(ctx);
             }
             cognitoError(ctx, app, e, 401);
             return;
         }
-        // only sent back when refresh token rotation is enabled on the app client
-        tokens.refreshToken().ifPresent(rt -> ctx.response().addCookie(refreshCookie(rt, config.cookieMaxAge().toSeconds())));
+        setSessionCookies(ctx, tokens);
         json(ctx, 200, tokens.toPublicJson());
     }
 
@@ -132,7 +133,7 @@ public class AuthHandlers {
                 log.log(WARNING, "revoke failed for {0}: {1}", app.name(), e.getMessage());
             }
         });
-        ctx.response().addCookie(expiredCookie());
+        clearSessionCookies(ctx);
         String logoutUrl = app.logoutEndpoint()
                 + "?client_id=" + urlEncode(app.clientId())
                 + "&logout_uri=" + urlEncode(app.logoutUri());
@@ -143,7 +144,10 @@ public class AuthHandlers {
         }
     }
 
-    /** User data from the id token sent as {@code Authorization: Bearer <id_token>}. */
+    /**
+     * User data. The request is authenticated by the access token ({@code Authorization: Bearer}); the
+     * data come from the id token cookie, which must belong to the same user and app.
+     */
     public void me(RoutingContext ctx) {
         AppProfile app = ctx.get(APP_KEY);
         String authorization = ctx.request().getHeader(HttpHeaders.AUTHORIZATION);
@@ -151,19 +155,30 @@ public class AuthHandlers {
             error(ctx, 401, "missing_token");
             return;
         }
-        String token = authorization.substring(7).trim();
-        Optional<JsonObject> claims;
+        Cookie idCookie = ctx.request().getCookie(config.idCookieName());
+        Optional<JsonObject> access;
+        Optional<JsonObject> id;
         try {
-            claims = idTokens.verify(app, token);
+            access = tokens.verifyAccessToken(app, authorization.substring(7).trim());
+            if (access.isEmpty()) {
+                error(ctx, 401, "invalid_token");
+                return;
+            }
+            if (idCookie == null || idCookie.getValue().isBlank()) {
+                error(ctx, 401, "missing_id_token");
+                return;
+            }
+            id = tokens.verifyIdToken(app, idCookie.getValue())
+                    .filter(claims -> Objects.equals(claims.getString("sub"), access.get().getString("sub")));
         } catch (CognitoException e) {
             cognitoError(ctx, app, e, 502);
             return;
         }
-        if (claims.isEmpty()) {
-            error(ctx, 401, "invalid_token");
+        if (id.isEmpty()) {
+            error(ctx, 401, "invalid_id_token");
             return;
         }
-        JsonObject c = claims.get();
+        JsonObject c = id.get();
         json(ctx, 200, new JsonObject()
                 .put("sub", c.getString("sub"))
                 .put("username", c.getString("cognito:username"))
@@ -185,21 +200,30 @@ public class AuthHandlers {
     }
 
     private Optional<String> refreshToken(RoutingContext ctx) {
-        Cookie cookie = ctx.request().getCookie(config.cookieName());
+        Cookie cookie = ctx.request().getCookie(config.refreshCookieName());
         return Optional.ofNullable(cookie).map(Cookie::getValue).filter(v -> !v.isBlank());
     }
 
-    private Cookie refreshCookie(String value, long maxAgeSeconds) {
-        return Cookie.cookie(config.cookieName(), value)
+    /** Id token cookie, renewed at every refresh; refresh token cookie only when Cognito issues one. */
+    private void setSessionCookies(RoutingContext ctx, Tokens tokens) {
+        ctx.response().addCookie(cookie(config.idCookieName(), tokens.idToken(),
+                tokens.idTokenLifetimeSeconds(Instant.now())));
+        tokens.refreshToken().ifPresent(rt -> ctx.response().addCookie(
+                cookie(config.refreshCookieName(), rt, config.cookieMaxAge().toSeconds())));
+    }
+
+    private void clearSessionCookies(RoutingContext ctx) {
+        ctx.response().addCookie(cookie(config.refreshCookieName(), "", 0));
+        ctx.response().addCookie(cookie(config.idCookieName(), "", 0));
+    }
+
+    private Cookie cookie(String name, String value, long maxAgeSeconds) {
+        return Cookie.cookie(name, value)
                 .setPath(config.cookiePath())
                 .setHttpOnly(true)
                 .setSecure(true)
                 .setSameSite(CookieSameSite.STRICT)
                 .setMaxAge(maxAgeSeconds);
-    }
-
-    private Cookie expiredCookie() {
-        return refreshCookie("", 0);
     }
 
     /**

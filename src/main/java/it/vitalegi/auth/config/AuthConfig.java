@@ -12,8 +12,9 @@ import java.util.Map;
  *
  * @param port        HTTP port
  * @param basePath    path prefix of the endpoints, as routed by Caddy (default {@code /api/auth})
- * @param cookieName  name of the refresh token cookie
- * @param cookiePath  path of the refresh token cookie (default: {@code basePath})
+ * @param refreshCookieName name of the refresh token cookie
+ * @param idCookieName name of the id token cookie
+ * @param cookiePath  path of both cookies (default: {@code basePath})
  * @param cookieMaxAge lifetime of the cookie; should match the refresh token validity of the app client
  * @param httpTimeout timeout of the calls to Cognito
  * @param apps        app profiles, by name
@@ -21,7 +22,8 @@ import java.util.Map;
 public record AuthConfig(
         int port,
         String basePath,
-        String cookieName,
+        String refreshCookieName,
+        String idCookieName,
         String cookiePath,
         Duration cookieMaxAge,
         Duration httpTimeout,
@@ -40,16 +42,23 @@ public record AuthConfig(
         if (apps.isEmpty()) {
             throw new IllegalArgumentException("at least one app must be configured under 'apps'");
         }
-        String cookieName = cookie.getString("name", "__Secure-auth_rt");
+        String refreshCookieName = cookie.getString("refreshTokenName", "__Secure-auth_rt");
+        String idCookieName = cookie.getString("idTokenName", "__Secure-auth_id");
         String cookiePath = cookie.containsKey("path") ? normalizePath(cookie.getString("path")) : basePath;
-        if (cookieName.startsWith("__Host-") && !cookiePath.equals("/")) {
-            // browsers reject __Host- cookies whose Path is not /
-            throw new IllegalArgumentException("a __Host- cookie requires cookie.path = \"/\"");
+        if (refreshCookieName.equals(idCookieName)) {
+            throw new IllegalArgumentException("cookie.refreshTokenName and cookie.idTokenName must differ");
+        }
+        for (String name : List.of(refreshCookieName, idCookieName)) {
+            if (name.startsWith("__Host-") && !cookiePath.equals("/")) {
+                // browsers reject __Host- cookies whose Path is not /
+                throw new IllegalArgumentException("a __Host- cookie requires cookie.path = \"/\"");
+            }
         }
         AuthConfig config = new AuthConfig(
                 http.getInteger("port", 8080),
                 basePath,
-                cookieName,
+                refreshCookieName,
+                idCookieName,
                 cookiePath,
                 Duration.ofSeconds(positive("cookie.maxAgeSeconds", cookie.getLong("maxAgeSeconds", Duration.ofDays(30).toSeconds()))),
                 Duration.ofMillis(positive("http.clientTimeoutMs", http.getLong("clientTimeoutMs", 10_000L))),

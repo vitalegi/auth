@@ -5,7 +5,6 @@ import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.auth.JWTOptions;
-import io.vertx.ext.auth.User;
 import io.vertx.ext.auth.authentication.TokenCredentials;
 import io.vertx.ext.auth.jwt.JWTAuth;
 import io.vertx.ext.auth.jwt.JWTAuthOptions;
@@ -19,19 +18,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 /**
- * Validates Cognito tokens against the JWKS of the user pool.
+ * Validates Cognito id and access tokens against the JWKS of the user pool.
  * <p>
  * Keys are cached per issuer (apps sharing a pool share the cache) and downloaded again
  * when they are older than {@link #KEYS_TTL}, so rotated keys are picked up within that time.
  * Invalid tokens never trigger a download. If a download fails the known keys keep being used
  * until the next attempt, one TTL later.
  */
-public class IdTokenVerifier {
+public class TokenVerifier {
 
     static final Duration KEYS_TTL = Duration.ofMinutes(5);
-    private static final System.Logger log = System.getLogger(IdTokenVerifier.class.getName());
+    private static final System.Logger log = System.getLogger(TokenVerifier.class.getName());
 
     private final Vertx vertx;
     private final WebClient client;
@@ -41,19 +41,34 @@ public class IdTokenVerifier {
     private final Map<String, Instant> lastFetchAttempt = new ConcurrentHashMap<>();
     private final Map<String, Future<JWTAuth>> inFlight = new ConcurrentHashMap<>();
 
-    public IdTokenVerifier(Vertx vertx, WebClient client, Duration timeout, Clock clock) {
+    public TokenVerifier(Vertx vertx, WebClient client, Duration timeout, Clock clock) {
         this.vertx = vertx;
         this.client = client;
         this.timeout = timeout;
         this.clock = clock;
     }
 
+    /** Claims of a valid id token of {@code app} ({@code token_use=id}, {@code aud} = client id). */
+    public Optional<JsonObject> verifyIdToken(AppProfile app, String token) {
+        return verify(app, token, claims -> "id".equals(claims.getString("token_use"))
+                && audience(claims).contains(app.clientId()));
+    }
+
     /**
-     * Returns the token claims, or empty if the token is not a valid id token for {@code app}.
+     * Claims of a valid access token of {@code app} ({@code token_use=access}, {@code client_id} = client id:
+     * Cognito access tokens have no {@code aud}).
+     */
+    public Optional<JsonObject> verifyAccessToken(AppProfile app, String token) {
+        return verify(app, token, claims -> "access".equals(claims.getString("token_use"))
+                && app.clientId().equals(claims.getString("client_id")));
+    }
+
+    /**
+     * Signature, issuer and expiry are checked against the pool keys, then {@code accept}.
      *
      * @throws CognitoException if the keys of the pool were never loaded and cannot be fetched
      */
-    public Optional<JsonObject> verify(AppProfile app, String idToken) {
+    private Optional<JsonObject> verify(AppProfile app, String token, Predicate<JsonObject> accept) {
         JWTAuth keys = cache.get(app.issuer());
         if (keys == null) {
             keys = load(app);
@@ -65,7 +80,7 @@ public class IdTokenVerifier {
                 log.log(System.Logger.Level.WARNING, "JWKS refresh failed for {0}: {1}", app.issuer(), e.getMessage());
             }
         }
-        return tryVerify(keys, app, idToken);
+        return tryVerify(keys, app, token).filter(accept);
     }
 
     private boolean expired(String issuer) {
@@ -91,21 +106,12 @@ public class IdTokenVerifier {
     }
 
     private Optional<JsonObject> tryVerify(JWTAuth keys, AppProfile app, String token) {
-        User user;
         try {
-            user = keys.authenticate(new TokenCredentials(token)).await();
+            return Optional.of(keys.authenticate(new TokenCredentials(token)).await().principal());
         } catch (Exception e) {
-            log.log(System.Logger.Level.DEBUG, "id token rejected for {0}: {1}", app.name(), e.getMessage());
+            log.log(System.Logger.Level.DEBUG, "token rejected for {0}: {1}", app.name(), e.getMessage());
             return Optional.empty();
         }
-        JsonObject claims = user.principal();
-        if (!"id".equals(claims.getString("token_use"))) {
-            return Optional.empty();
-        }
-        if (!audience(claims).contains(app.clientId())) {
-            return Optional.empty();
-        }
-        return Optional.of(claims);
     }
 
     private static List<String> audience(JsonObject claims) {

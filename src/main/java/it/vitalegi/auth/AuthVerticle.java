@@ -10,7 +10,7 @@ import io.vertx.ext.web.client.WebClient;
 import io.vertx.ext.web.client.WebClientOptions;
 import io.vertx.ext.web.handler.BodyHandler;
 import it.vitalegi.auth.cognito.CognitoClient;
-import it.vitalegi.auth.cognito.IdTokenVerifier;
+import it.vitalegi.auth.cognito.TokenVerifier;
 import it.vitalegi.auth.config.AuthConfig;
 import it.vitalegi.auth.web.AuthHandlers;
 
@@ -34,7 +34,7 @@ public class AuthVerticle extends VerticleBase {
         AuthHandlers handlers = new AuthHandlers(
                 config,
                 new CognitoClient(client, config.httpTimeout()),
-                new IdTokenVerifier(vertx, client, config.httpTimeout(), Clock.systemUTC()));
+                new TokenVerifier(vertx, client, config.httpTimeout(), Clock.systemUTC()));
 
         Router router = Router.router(vertx);
         router.get("/health").handler(HealthCheckHandler.create(vertx)
