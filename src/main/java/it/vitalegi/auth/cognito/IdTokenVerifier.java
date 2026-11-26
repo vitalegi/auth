@@ -21,15 +21,16 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Validates Cognito id tokens against the JWKS of the user pool.
+ * Validates Cognito tokens against the JWKS of the user pool.
  * <p>
- * Keys are cached per issuer (apps sharing a pool share the cache). When a token fails
- * validation the keys are fetched again, at most once every {@link #MIN_REFRESH_INTERVAL},
- * to follow key rotation without letting invalid tokens hammer the JWKS endpoint.
+ * Keys are cached per issuer (apps sharing a pool share the cache) and downloaded again
+ * when they are older than {@link #KEYS_TTL}, so rotated keys are picked up within that time.
+ * Invalid tokens never trigger a download. If a download fails the known keys keep being used
+ * until the next attempt, one TTL later.
  */
 public class IdTokenVerifier {
 
-    static final Duration MIN_REFRESH_INTERVAL = Duration.ofMinutes(5);
+    static final Duration KEYS_TTL = Duration.ofMinutes(5);
     private static final System.Logger log = System.getLogger(IdTokenVerifier.class.getName());
 
     private final Vertx vertx;
@@ -56,22 +57,20 @@ public class IdTokenVerifier {
         JWTAuth keys = cache.get(app.issuer());
         if (keys == null) {
             keys = load(app);
-        }
-        Optional<JsonObject> claims = tryVerify(keys, app, idToken);
-        if (claims.isEmpty() && refetchAllowed(app.issuer())) {
+        } else if (expired(app.issuer())) {
             try {
-                claims = tryVerify(load(app), app, idToken);
+                keys = load(app);
             } catch (CognitoException e) {
-                // keep the known keys: the token is just treated as invalid
+                // keep using the known keys until the next attempt
                 log.log(System.Logger.Level.WARNING, "JWKS refresh failed for {0}: {1}", app.issuer(), e.getMessage());
             }
         }
-        return claims;
+        return tryVerify(keys, app, idToken);
     }
 
-    private boolean refetchAllowed(String issuer) {
+    private boolean expired(String issuer) {
         Instant last = lastFetchAttempt.get(issuer);
-        return last == null || last.plus(MIN_REFRESH_INTERVAL).isBefore(clock.instant());
+        return last == null || !last.plus(KEYS_TTL).isAfter(clock.instant());
     }
 
     /** Fetches the keys; concurrent callers for the same issuer share one request. */

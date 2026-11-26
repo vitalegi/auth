@@ -100,7 +100,22 @@ class IdTokenVerifierTest {
     }
 
     @Test
-    void followsKeyRotationAfterTheMinimumInterval() {
+    void refreshesKeysOlderThanTheTtl() {
+        serveJwks(jwk("kid1", key1));
+        String token = sign("kid1", key1);
+        assertThat(verifier.verify(app, token)).isPresent();
+
+        clock.advance(IdTokenVerifier.KEYS_TTL.minusSeconds(1));
+        assertThat(verifier.verify(app, token)).isPresent();
+        cognito.verify(1, getRequestedFor(urlEqualTo(JWKS_PATH)));
+
+        clock.advance(Duration.ofSeconds(2));
+        assertThat(verifier.verify(app, token)).as("keys are refreshed even when the token is valid").isPresent();
+        cognito.verify(2, getRequestedFor(urlEqualTo(JWKS_PATH)));
+    }
+
+    @Test
+    void picksUpRotatedKeysWithinTheTtl() {
         serveJwks(jwk("kid1", key1));
         assertThat(verifier.verify(app, sign("kid1", key1))).isPresent();
 
@@ -109,20 +124,25 @@ class IdTokenVerifierTest {
         String rotated = sign("kid2", key2);
 
         clock.advance(Duration.ofMinutes(1));
-        assertThat(verifier.verify(app, rotated)).as("within the interval keys are not refetched").isEmpty();
+        assertThat(verifier.verify(app, rotated)).as("unknown keys alone do not trigger a download").isEmpty();
         cognito.verify(1, getRequestedFor(urlEqualTo(JWKS_PATH)));
 
-        clock.advance(IdTokenVerifier.MIN_REFRESH_INTERVAL);
+        clock.advance(IdTokenVerifier.KEYS_TTL);
         assertThat(verifier.verify(app, rotated)).isPresent();
         cognito.verify(2, getRequestedFor(urlEqualTo(JWKS_PATH)));
     }
 
     @Test
-    void invalidTokensDoNotTriggerARefetchMoreThanOncePerInterval() {
+    void invalidTokensDoNotTriggerDownloads() {
         serveJwks(jwk("kid1", key1));
         assertThat(verifier.verify(app, sign("kid1", key1))).isPresent();
 
-        clock.advance(IdTokenVerifier.MIN_REFRESH_INTERVAL.plusSeconds(1));
+        for (int i = 0; i < 5; i++) {
+            assertThat(verifier.verify(app, "garbage." + i)).isEmpty();
+        }
+        cognito.verify(1, getRequestedFor(urlEqualTo(JWKS_PATH)));
+
+        clock.advance(IdTokenVerifier.KEYS_TTL.plusSeconds(1));
         for (int i = 0; i < 5; i++) {
             assertThat(verifier.verify(app, "garbage." + i)).isEmpty();
         }
@@ -168,16 +188,24 @@ class IdTokenVerifierTest {
     }
 
     @Test
-    void failedRefetchKeepsKnownKeys() {
+    void failedRefreshKeepsKnownKeysUntilTheNextAttempt() {
         serveJwks(jwk("kid1", key1));
         String token = sign("kid1", key1);
+        // signed now: Vert.x checks iat/exp against the real clock, not the fake one
+        String rotated = sign("kid2", key2);
         assertThat(verifier.verify(app, token)).isPresent();
 
         cognito.stubFor(get(JWKS_PATH).willReturn(aResponse().withStatus(500)));
-        clock.advance(IdTokenVerifier.MIN_REFRESH_INTERVAL.plusSeconds(1));
+        clock.advance(IdTokenVerifier.KEYS_TTL.plusSeconds(1));
 
-        assertThat(verifier.verify(app, sign("kid2", key2))).as("unknown key, refetch fails: just invalid").isEmpty();
-        assertThat(verifier.verify(app, token)).as("known keys still work").isPresent();
+        assertThat(verifier.verify(app, token)).as("stale keys are used when the refresh fails").isPresent();
+        assertThat(verifier.verify(app, token)).isPresent();
+        assertThat(verifier.verify(app, rotated)).isEmpty();
+        cognito.verify(2, getRequestedFor(urlEqualTo(JWKS_PATH)));
+
+        serveJwks(jwk("kid1", key1), jwk("kid2", key2));
+        clock.advance(IdTokenVerifier.KEYS_TTL.plusSeconds(1));
+        assertThat(verifier.verify(app, rotated)).isPresent();
     }
 
     // --- helpers -------------------------------------------------------------------------------------
