@@ -4,7 +4,7 @@ Microservizio condiviso che gestisce il login SSO con Cognito per le app persona
 Le app tengono solo la validazione del JWT; scambio del code, refresh, logout e lettura dell'utente stanno qui.
 
 - Vert.x 5 su Java 21, un solo verticle su virtual thread (`Future.await()`, codice sequenziale)
-- Stateless: nessun DB, l'unico stato è il refresh token in un cookie `HttpOnly; Secure; SameSite=Strict`
+- Stateless: nessun DB, lo stato sono refresh token e id token in cookie `HttpOnly; Secure; SameSite=Strict`
 - Fat jar (maven-shade) in un'immagine `eclipse-temurin:21-jre-alpine` con utente non-root
 
 ## Endpoint
@@ -15,32 +15,43 @@ Tutte le risposte hanno `Cache-Control: no-store`.
 | Metodo | Path | Cosa fa |
 |---|---|---|
 | `GET` | `/config` | Impostazioni pubbliche dell'app per avviare il PKCE: `client_id`, `authorize_url`, `redirect_uri`, `scopes` |
-| `POST` | `/callback` | Body `{"code", "code_verifier"}`. Scambia il code su `/oauth2/token`, mette il refresh token nel cookie, restituisce `access_token`, `id_token`, `expires_in`, `token_type` |
-| `POST` | `/refresh` | Rinnova i token a partire dal cookie. `401 no_session` senza cookie; `401 invalid_grant` (e cookie cancellato) se il refresh token è scaduto o revocato. Se la rotazione è attiva, aggiorna il cookie |
-| `GET` | `/logout` | Revoca il refresh token (`/oauth2/revoke`), cancella il cookie e fa `302` al `/logout` della Hosted UI. Da usare come navigazione (`window.location.href = '/api/auth/logout'`) |
+| `POST` | `/callback` | Body `{"code", "code_verifier"}`. Scambia il code su `/oauth2/token`, mette refresh token e id token nei cookie, restituisce `access_token`, `expires_in`, `token_type` |
+| `POST` | `/refresh` | Rinnova i token a partire dal cookie: nuovo access token nel body, nuovo id token nel cookie. `401 no_session` senza cookie; `401 invalid_grant` (e cookie cancellati) se il refresh token è scaduto o revocato. Se la rotazione è attiva, aggiorna anche il cookie del refresh token |
+| `GET` | `/logout` | Revoca il refresh token (`/oauth2/revoke`), cancella i cookie e fa `302` al `/logout` della Hosted UI. Da usare come navigazione (`window.location.href = '/api/auth/logout'`) |
 | `POST` | `/logout` | Come sopra, ma risponde `200 {"logout_url": ...}` invece del redirect |
-| `GET` | `/me` | Dati utente (`sub`, `username`, `email`, `email_verified`, `name`, `groups`) dall'id token passato come `Authorization: Bearer <id_token>`, validato con le JWKS del pool (firma, `iss`, `exp`, `aud` = client id dell'app, `token_use` = `id`) |
+| `GET` | `/me` | Dati utente (`sub`, `username`, `email`, `email_verified`, `name`, `groups`). La richiesta si autentica con l'access token in `Authorization: Bearer` (`token_use=access`, `client_id` dell'app); i dati vengono dall'id token nel cookie (`token_use=id`, `aud` dell'app, stesso `sub`). Entrambi validati con le JWKS del pool. Errori: `401 missing_token`, `invalid_token`, `missing_id_token`, `invalid_id_token` |
 | `GET` | `/health` | Healthcheck (fuori da `/api/auth`, quindi non esposto da Caddy) |
 
-Il refresh token non arriva mai al JavaScript. Access token e id token restano in memoria nel frontend.
+Al JavaScript arriva solo l'access token, da tenere in memoria. Refresh token e id token stanno in cookie `HttpOnly` con `Path=/api/auth`, quindi viaggiano solo verso questo servizio:
 
-Errori Cognito: un rifiuto (4xx) diventa `400` sul callback e `401` sul refresh, con il codice OAuth in `error`. Cognito irraggiungibile o 5xx diventa `502 cognito_unavailable`, e il cookie non viene toccato.
+| Cookie | Contenuto | Durata |
+|---|---|---|
+| `__Secure-auth_rt` | refresh token | `cookie.maxAgeSeconds` (30 giorni) |
+| `__Secure-auth_id` | id token | fino al suo `exp`, rinnovato a ogni refresh |
+
+Errori Cognito: un rifiuto (4xx) diventa `400` sul callback e `401` sul refresh, con il codice OAuth in `error`. Cognito irraggiungibile o 5xx diventa `502 cognito_unavailable`, e i cookie non vengono toccati.
 
 ### Protezioni CSRF
 
-Oltre a `SameSite=Strict`, ogni richiesta viene rifiutata con `403 cross_origin` se:
-- l'header `Origin` è presente e il suo host non coincide con `Host`, oppure
-- `Sec-Fetch-Site` vale `cross-site` (copre anche il `GET /logout`).
+1. **`SameSite=Strict`** su entrambi i cookie: il browser non li invia mai su richieste partite da un altro sito, quindi una pagina esterna non può fare refresh o logout a nome dell'utente.
+2. **Controllo dell'origine**, su ogni richiesta, rifiutata con `403 cross_origin` se:
+   - l'header `Origin` è presente e il suo host non coincide con `Host`, oppure
+   - `Sec-Fetch-Site` vale `cross-site` (copre anche il `GET /logout`, che come navigazione non manda `Origin`).
+3. **`/me` richiede l'access token in un header**, che un altro sito non può impostare.
+4. **Login CSRF** (far completare all'utente un login con il code dell'attaccante): lo blocca lo `state` verificato dal frontend prima del `POST /callback`, oltre al controllo dell'origine.
+
+Le richieste senza `Origin` sono accettate: arrivano da client non browser, che non hanno i cookie dell'utente.
 
 ### Flusso lato frontend
 
 1. `GET /api/auth/config`
 2. Genera `code_verifier` e `state`, salvali in `sessionStorage`, e redirect a `authorize_url?response_type=code&client_id=...&redirect_uri=...&scope=...&code_challenge=...&code_challenge_method=S256&state=...`
-3. Sulla route di `redirect_uri` verifica lo `state` e fai `POST /api/auth/callback` con `code` e `code_verifier`
-4. Prima della scadenza, o su un `401` del backend, fai `POST /api/auth/refresh`. All'avvio dell'app un refresh riuscito significa che la sessione è ancora valida
-5. Logout: `window.location.href = '/api/auth/logout'`
+3. Sulla route di `redirect_uri` verifica lo `state` e fai `POST /api/auth/callback` con `code` e `code_verifier`; tieni l'access token in memoria
+4. Chiamate ai backend con `Authorization: Bearer <access_token>`. Prima della scadenza, o su un `401`, fai `POST /api/auth/refresh` (un solo refresh alla volta) e ritenta. All'avvio dell'app un refresh riuscito significa che la sessione è ancora valida
+5. Dati utente: `GET /api/auth/me` con l'access token
+6. Logout: `window.location.href = '/api/auth/logout'`
 
-È la parte da portare nel pacchetto npm condiviso (`useAuthStore`, PKCE, `apiClient`).
+Il client è implementato in ogni app: è poco codice.
 
 ## Configurazione
 
@@ -49,7 +60,7 @@ File JSON indicato da `AUTH_CONFIG` (default `/config/config.json`). Le system p
 ```json
 {
   "http":   { "port": 8080, "basePath": "/api/auth", "clientTimeoutMs": 10000 },
-  "cookie": { "name": "__Secure-auth_rt", "maxAgeSeconds": 2592000 },
+  "cookie": { "refreshTokenName": "__Secure-auth_rt", "idTokenName": "__Secure-auth_id", "maxAgeSeconds": 2592000 },
   "apps": {
     "pathfinder": {
       "hosts": ["pathfinder.example.com"],
@@ -67,7 +78,7 @@ File JSON indicato da `AUTH_CONFIG` (default `/config/config.json`). Le system p
 
 - `issuer` si può dare esplicitamente al posto di `region` + `userPoolId`.
 - `clientSecret` è facoltativo, solo per client confidenziali; con PKCE e client pubblico non serve.
-- `cookie.path` vale di default `basePath`, così il cookie viaggia solo verso questo servizio.
+- `cookie.path` vale di default `basePath`, così i cookie viaggiano solo verso questo servizio.
 - `cookie.maxAgeSeconds` va allineato alla validità del refresh token impostata sull'app client.
 - La config viene validata all'avvio: URL `https` (salvo loopback), `redirectUri` e `logoutUri` sugli host dell'app. Se non è valida il processo termina.
 - Le app che condividono il pool condividono anche la cache delle JWKS. L'app con utenti esterni punta semplicemente a un altro `userPoolId`/`cognitoDomain`.
@@ -104,10 +115,6 @@ JwtDecoder jwtDecoder() {
 }
 ```
 
-## Client per i frontend
-
-[`client/`](client/README.md) contiene `@vitalegi/auth-client`: login PKCE, refresh, logout e un `fetch` autenticato con retry su 401. Sostituisce `useAuthStore`/PKCE/`apiClient` duplicati nelle app.
-
 ## Build e deploy
 
 ```bash
@@ -117,7 +124,7 @@ scripts/smoke-test.sh        # avvia il container con l'hardening del compose e 
 ```
 
 `docker-compose.yml` accetta `AUTH_IMAGE` e `AUTH_CONFIG_FILE` per scegliere immagine e file di config.
-La CI (`.github/workflows/ci.yml`) esegue i test del servizio, quelli del client e lo smoke test dell'immagine.
+La CI (`.github/workflows/ci.yml`) esegue i test del servizio e lo smoke test dell'immagine.
 
 [`docker-compose.yml`](docker-compose.yml) applica lo stesso hardening degli altri stack: `read_only`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit` basso, `tmpfs` su `/tmp`, healthcheck e `restart: unless-stopped`.
 
@@ -125,8 +132,7 @@ La CI (`.github/workflows/ci.yml`) esegue i test del servizio, quelli del client
 
 Lo sviluppo segue il TDD.
 
-- `mvn test`: i test d'integrazione avviano il verticle vero con WireMock al posto di Cognito e una chiave RSA generata al volo; `AuthConfigTest` copre la validazione della config; `IdTokenVerifierTest` la cache JWKS (rotazione, deduplica, JWKS irraggiungibile) con un clock finto.
-- `cd client && npm test`: client npm.
+- `mvn test`: i test d'integrazione avviano il verticle vero con WireMock al posto di Cognito e una chiave RSA generata al volo; `AuthConfigTest` copre la validazione della config; `TokenVerifierTest` id e access token e la cache JWKS (TTL, rotazione, deduplica, JWKS irraggiungibile) con un clock finto.
 - `scripts/smoke-test.sh`: immagine Docker.
 
 ## Assunzioni

@@ -3,5 +3,4 @@ target
 .idea
 *.iml
 config/config.json
-client
 scripts
