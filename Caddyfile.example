@@ -1,0 +1,24 @@
+# Same snippet in every app's site block: Caddy keeps the original Host header,
+# which is how the auth service picks the app profile.
+(auth) {
+	handle /api/auth/* {
+		reverse_proxy auth:8080
+	}
+}
+
+pathfinder.example.com {
+	import auth
+	handle /api/* {
+		reverse_proxy pathfinder-backend:8080
+	}
+	handle {
+		root * /srv/pathfinder
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+cosucce.example.com {
+	import auth
+	# ...
+}

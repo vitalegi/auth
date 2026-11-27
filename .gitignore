@@ -1,0 +1,6 @@
+target/
+.idea/
+*.iml
+.vscode/
+# real configuration (may contain client secrets): keep only the example in git
+config/config.json
