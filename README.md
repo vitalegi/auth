@@ -3,6 +3,10 @@
 Microservizio condiviso che gestisce il login SSO con Cognito per le app personali (Pathfinder, Cosucce, Mangar, ...).
 Le app tengono solo la validazione del JWT; scambio del code, refresh, logout e lettura dell'utente stanno qui.
 
+È lo standard per parlare con l'identity provider in tutte le app: il suo posto nell'architettura comune (percorso
+delle richieste, flusso di login, stack) è descritto in `vitalegi/platform-3` (privato),
+[`architecture.md`](https://github.com/vitalegi/platform-3/blob/main/docs/architecture.md#autenticazione). Qui i dettagli del servizio.
+
 - Vert.x 5 su Java 21, un solo verticle su virtual thread (`Future.await()`, codice sequenziale)
 - Stateless: nessun DB, lo stato sono refresh token e id token in cookie `HttpOnly; Secure; SameSite=Strict`
 - Fat jar (maven-shade) in un'immagine `eclipse-temurin:21-jre-alpine` con utente non-root
@@ -126,7 +130,7 @@ scripts/smoke-test.sh        # avvia il container con l'hardening del compose e 
 `docker-compose.yml` accetta `AUTH_IMAGE` e `AUTH_CONFIG_FILE` per scegliere immagine e file di config.
 La CI (`.github/workflows/ci.yml`) esegue i test del servizio e lo smoke test dell'immagine.
 
-[`docker-compose.yml`](docker-compose.yml) applica lo stesso hardening degli altri stack: `read_only`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit` basso, `tmpfs` su `/tmp`, healthcheck e `restart: unless-stopped`.
+[`docker-compose.yml`](docker-compose.yml) applica le [convenzioni comuni degli stack Docker](https://github.com/vitalegi/platform-3/blob/main/docs/architecture.md#convenzioni-degli-stack-docker): `read_only`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit` basso, `tmpfs` su `/tmp`, healthcheck e `restart: unless-stopped`.
 
 ## Test
 
