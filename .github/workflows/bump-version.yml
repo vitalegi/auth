@@ -1,0 +1,24 @@
+name: Bump version
+
+# Alza la versione, crea commit, tag e release e avvia il workflow Release: come deploy/script/bump-version.ps1, ma da
+# Actions -> Run workflow (anche dal telefono). La logica e' nel workflow condiviso di platform-3-workflows.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Nuova versione (X.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  bump:
+    uses: vitalegi/platform-3-workflows/.github/workflows/bump-version.yml@main
+    with:
+      version: ${{ inputs.version }}
+      maven-modules: .
+      release-workflow: ""   # auth non ha ancora immagini su GHCR (fasi 1 e 6): nessun workflow Release da avviare

@@ -146,6 +146,9 @@ Lo sviluppo segue il TDD.
 .\deploy\script\bump-version.ps1 X.Y.Z -DryRun    # solo controlli e bump, poi annulla: non pubblica nulla
 ```
 
+**Senza PC**: Actions → *Bump version* → Run workflow (anche dal telefono), con la versione `X.Y.Z`, su `main`. Fa le
+stesse cose dello script (versione, elenco delle dipendenze, commit, tag, release GitHub), senza avviare un workflow Release (auth non ha ancora immagini). La logica è nel workflow condiviso `bump-version.yml` di `platform-3-workflows`.
+
 Script standard di tutte le applicazioni (vedi [platform-3](https://github.com/vitalegi/platform-3/blob/main/docs/architecture.md#rilascio)):
 controlla che il repository sia su `main`, pulito e allineato e che il tag sia libero; imposta la versione nel
 `pom.xml`; genera l'elenco delle dipendenze (`target/release/`, non committato); crea commit e tag annotato `vX.Y.Z`, li
