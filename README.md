@@ -139,6 +139,19 @@ Lo sviluppo segue il TDD.
 - `mvn test`: i test d'integrazione avviano il verticle vero con WireMock al posto di Cognito e una chiave RSA generata al volo; `AuthConfigTest` copre la validazione della config; `TokenVerifierTest` id e access token e la cache JWKS (TTL, rotazione, deduplica, JWKS irraggiungibile) con un clock finto.
 - `scripts/smoke-test.sh`: immagine Docker.
 
+## Rilascio
+
+```powershell
+.\deploy\script\bump-version.ps1 X.Y.Z            # dalla radice del repository
+.\deploy\script\bump-version.ps1 X.Y.Z -DryRun    # solo controlli e bump, poi annulla: non pubblica nulla
+```
+
+Script standard di tutte le applicazioni (vedi [platform-3](https://github.com/vitalegi/platform-3/blob/main/docs/architecture.md#rilascio)):
+controlla che il repository sia su `main`, pulito e allineato e che il tag sia libero; imposta la versione nel
+`pom.xml`; genera l'elenco delle dipendenze (`target/release/`, non committato); crea commit e tag annotato `vX.Y.Z`, li
+pubblica e crea la release GitHub con le note generate (`.github/release.yml`) e l'elenco in allegato. Servono `git`,
+`gh` (autenticato) e Maven. Il servizio non ha ancora un workflow di rilascio delle immagini.
+
 ## Assunzioni
 
 Le decisioni ancora da confermare sono elencate in [`docs/ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), ognuna con una issue.
