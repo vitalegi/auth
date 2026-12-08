@@ -1,0 +1,46 @@
+name: Release
+
+# Si avvia con un tag vX.Y.Z (lo crea deploy/script/bump-version.ps1 o
+# l'azione Bump version) oppure a mano da Actions -> Run workflow, scegliendo il tag come ref. CI verde, build arm64, scansione Trivy, push
+# su GHCR. Non serve il PC: a parita' di sorgenti (il tag) l'immagine e' la stessa.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "La release si lancia su un tag vX.Y.Z (ref: ${GITHUB_REF})" >&2
+            exit 1
+          fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    needs: [version, ci]
+    uses: vitalegi/platform-3-workflows/.github/workflows/build-image.yml@main
+    with:
+      image: auth
+      context: .
+      dockerfile: Dockerfile
+      version: ${{ needs.version.outputs.version }}
+      push: true

@@ -147,13 +147,18 @@ Lo sviluppo segue il TDD.
 ```
 
 **Senza PC**: Actions → *Bump version* → Run workflow (anche dal telefono) su `main`: `bump` = `patch` (predefinito), `minor` o `major` calcola la versione dall'ultimo tag, oppure si scrive `X.Y.Z` in `version`. Fa le
-stesse cose dello script (versione, elenco delle dipendenze, commit, tag, release GitHub), senza avviare un workflow Release (auth non ha ancora immagini). La logica è nel workflow condiviso `bump-version.yml` di `platform-3-workflows`.
+stesse cose dello script (versione, elenco delle dipendenze, commit, tag, release GitHub) e avvia il workflow Release sul tag. La logica è nel workflow condiviso `bump-version.yml` di `platform-3-workflows`.
 
 Script standard di tutte le applicazioni (vedi [platform-3](https://github.com/vitalegi/platform-3/blob/main/docs/architecture.md#rilascio)):
 controlla che il repository sia su `main`, pulito e allineato e che il tag sia libero; imposta la versione nel
 `pom.xml`; genera l'elenco delle dipendenze (`target/release/`, non committato); crea commit e tag annotato `vX.Y.Z`, li
 pubblica e crea la release GitHub con le note generate (`.github/release.yml`) e l'elenco in allegato. Servono `git`,
-`gh` (autenticato) e Maven. Il servizio non ha ancora un workflow di rilascio delle immagini.
+`gh` (autenticato) e Maven.
+
+**Immagine**: il tag `vX.Y.Z` avvia `.github/workflows/release.yml` (CI, build `linux/arm64`, scansione Trivy, push su
+`ghcr.io/vitalegi/auth:X.Y.Z`, senza `latest`) con il workflow condiviso `build-image.yml` di `platform-3-workflows`.
+`build-images-check.yml` costruisce l'immagine senza pubblicarla sulle PR che toccano `Dockerfile` o `pom.xml`;
+`cleanup-images.yml` tiene le ultime 5 versioni. Sul Raspberry lo stack è in `platform-3` (`stacks/auth`): `release.sh X.Y.Z`.
 
 ## Assunzioni
 

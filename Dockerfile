@@ -1,5 +1,7 @@
 # --- build ---------------------------------------------------------------------------------------
-FROM maven:3.9-eclipse-temurin-21 AS build
+# Lo stage di build gira sulla piattaforma del runner (--platform=$BUILDPLATFORM): il jar e' lo stesso per ogni
+# architettura, cosi' l'immagine linux/arm64 non compila sotto emulazione
+FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY pom.xml .
 RUN mvn -q -B dependency:go-offline
