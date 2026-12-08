@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # richiamato dalla release (release.yml)
+  workflow_call:
 
 permissions:
   contents: read

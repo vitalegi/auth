@@ -27,4 +27,3 @@ jobs:
       version: ${{ inputs.version }}
       bump: ${{ inputs.bump }}
       maven-modules: .
-      release-workflow: ""   # auth non ha ancora immagini su GHCR (fasi 1 e 6): nessun workflow Release da avviare
