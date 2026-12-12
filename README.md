@@ -128,7 +128,7 @@ scripts/smoke-test.sh        # avvia il container con l'hardening del compose e 
 ```
 
 `docker-compose.yml` accetta `AUTH_IMAGE` e `AUTH_CONFIG_FILE` per scegliere immagine e file di config.
-La CI (`.github/workflows/ci.yml`) esegue i test del servizio e lo smoke test dell'immagine.
+La CI (`.github/workflows/ci.yml`) esegue i test del servizio. Sulle PR che toccano Dockerfile, pom, compose o smoke test, `build-images-check.yml` costruisce l'immagine `linux/arm64` (senza pubblicarla) e lancia lo smoke test. La release non ripete lo smoke test: ogni build dell'immagine scarica tutte le dipendenze da Maven Central, che può rispondere `429` ai runner di GitHub.
 
 [`docker-compose.yml`](docker-compose.yml) applica le [convenzioni comuni degli stack Docker](https://github.com/vitalegi/platform-3/blob/main/docs/architecture.md#convenzioni-degli-stack-docker): `read_only`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit` basso, `tmpfs` su `/tmp`, healthcheck e `restart: unless-stopped`.
 
