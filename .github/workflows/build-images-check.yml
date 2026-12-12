@@ -1,13 +1,18 @@
 name: Check image
 
-# Sulle PR che toccano il Dockerfile o la pipeline: costruisce l'immagine senza pubblicarla.
-# Cosi' un Dockerfile rotto lo si vede nella PR e non il giorno della release.
+# Sulle PR che toccano il Dockerfile o la pipeline: costruisce l'immagine senza pubblicarla e la prova con lo smoke
+# test (hardening del compose). Cosi' un Dockerfile rotto lo si vede nella PR e non il giorno della release.
+# Lo smoke test non e' nella CI richiamata dalla release: ogni build scarica tutte le dipendenze da Maven Central,
+# che risponde 429 ai runner di GitHub, e la release ne fa gia' una (la pubblicazione).
 
 on:
   pull_request:
     paths:
       - 'Dockerfile'
       - 'pom.xml'
+      - 'docker-compose.yml'
+      - 'scripts/smoke-test.sh'
+      - 'config/config.example.json'
       - '.github/workflows/build-images-check.yml'
 
 permissions:
@@ -25,3 +30,11 @@ jobs:
       image: auth
       context: .
       dockerfile: Dockerfile
+
+  smoke-test:
+    name: Docker image + smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t auth:ci .
+      - run: scripts/smoke-test.sh auth:ci
