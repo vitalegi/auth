@@ -6,12 +6,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export AUTH_IMAGE="${1:-auth:latest}"
-export AUTH_CONFIG_FILE="$PWD/config/config.example.json"
 PROJECT=auth-smoke
 compose() { docker compose -p "$PROJECT" -f docker-compose.yml "$@"; }
 fail() { echo "FAIL: $*" >&2; compose logs --no-color auth >&2 || true; exit 1; }
 cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; }
-trap cleanup EXIT
+CONFIG_DIR=$(mktemp -d)
+trap 'cleanup; rm -rf "$CONFIG_DIR"' EXIT
+
+# The configuration is mounted as in production (README, "Deploy"): owned by someone else, readable only through
+# the container's group (gid 10001, mode 640)
+cp config/config.example.json "$CONFIG_DIR/config.json"
+docker run --rm --user 0 --entrypoint sh -v "$CONFIG_DIR:/w" "$AUTH_IMAGE" \
+  -c 'chown 0:10001 /w/config.json && chmod 640 /w/config.json'
+export AUTH_CONFIG_FILE="$CONFIG_DIR/config.json"
 
 compose up -d --no-build auth
 CID=$(compose ps -q auth)
@@ -36,7 +43,7 @@ echo "$LOGOUT" | grep -q '302' || fail "logout must redirect"
 echo "$LOGOUT" | grep -qi 'Location: https://login.example.com/logout?client_id=pathfinder-client-id' || fail "logout location"
 
 echo "checking hardening..."
-[ "$(docker exec "$CID" id -u)" != 0 ] || fail "must not run as root"
+[ "$(docker exec "$CID" id -u):$(docker exec "$CID" id -g)" = 10001:10001 ] || fail "must run as uid/gid 10001"
 docker exec "$CID" sh -c 'touch /app/x' 2>/dev/null && fail "root filesystem must be read-only"
 docker exec "$CID" sh -c 'touch /tmp/x' || fail "/tmp must be writable"
 [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$CID")" = true ] || fail "read_only"

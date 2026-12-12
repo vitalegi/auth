@@ -13,7 +13,9 @@ RUN --mount=type=cache,target=/root/.m2 mvn -q -B -ntp package -DskipTests
 
 # --- runtime -------------------------------------------------------------------------------------
 FROM eclipse-temurin:21-jre-alpine
-RUN addgroup -S auth && adduser -S -G auth -H -s /sbin/nologin auth
+# uid/gid fissi: il file di configurazione montato va reso leggibile al gruppo 10001 (README, Deploy). Con i valori
+# scelti da adduser -S cambierebbero con l'immagine base; 10001 non coincide con nessun utente dell'host
+RUN addgroup -S -g 10001 auth && adduser -S -u 10001 -G auth -H -s /sbin/nologin auth
 WORKDIR /app
 COPY --from=build /build/target/auth.jar /app/auth.jar
 
