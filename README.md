@@ -128,6 +128,13 @@ scripts/smoke-test.sh        # avvia il container con l'hardening del compose e 
 ```
 
 `docker-compose.yml` accetta `AUTH_IMAGE` e `AUTH_CONFIG_FILE` per scegliere immagine e file di config.
+
+Il container gira come utente non root con uid e gid `10001`, che sull'host non coincidono con nessun utente. Il file di config montato deve essere leggibile da quel gruppo: il proprietario resta chi lo modifica, il container lo legge tramite il gruppo.
+
+```bash
+sudo chgrp 10001 config.json && chmod 640 config.json
+```
+
 La CI (`.github/workflows/ci.yml`) esegue i test del servizio. Sulle PR che toccano Dockerfile, pom, compose o smoke test, `build-images-check.yml` costruisce l'immagine `linux/arm64` (senza pubblicarla) e lancia lo smoke test. La release non ripete lo smoke test: ogni build dell'immagine scarica tutte le dipendenze da Maven Central, che può rispondere `429` ai runner di GitHub.
 
 [`docker-compose.yml`](docker-compose.yml) applica le [convenzioni comuni degli stack Docker](https://github.com/vitalegi/platform-3/blob/main/docs/architecture.md#convenzioni-degli-stack-docker): `read_only`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit` basso, `tmpfs` su `/tmp`, healthcheck e `restart: unless-stopped`.
@@ -137,7 +144,7 @@ La CI (`.github/workflows/ci.yml`) esegue i test del servizio. Sulle PR che tocc
 Lo sviluppo segue il TDD.
 
 - `mvn test`: i test d'integrazione avviano il verticle vero con WireMock al posto di Cognito e una chiave RSA generata al volo; `AuthConfigTest` copre la validazione della config; `TokenVerifierTest` id e access token e la cache JWKS (TTL, rotazione, deduplica, JWKS irraggiungibile) con un clock finto.
-- `scripts/smoke-test.sh`: immagine Docker.
+- `scripts/smoke-test.sh`: immagine Docker, montando la config come in produzione (gruppo `10001`, permessi `640`) e controllando utente, hardening e uscita su config non valida.
 
 ## Rilascio
 
