@@ -3,4 +3,5 @@ target
 .idea
 *.iml
 config/config.json
-scripts
+scripts/*
+!scripts/mvn-retry.sh
