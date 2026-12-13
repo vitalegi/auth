@@ -7,9 +7,12 @@ FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-21 AS build
 # il suo layer non servirebbe nelle release, dove la versione nel pom cambia sempre. Meno richieste a Maven Central,
 # che risponde 429 ai runner di GitHub. La cache mount evita di riscaricare tra build sulla stessa macchina.
 WORKDIR /build
+# mvn-retry.sh ripete la build solo se il fallimento e' un download rifiutato (429); la cache su /root/.m2 tiene
+# quanto gia' scaricato, quindi i tentativi successivi completano il lavoro.
+COPY scripts/mvn-retry.sh /usr/local/bin/mvn-retry
 COPY pom.xml .
 COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 mvn -q -B -ntp package -DskipTests
+RUN --mount=type=cache,target=/root/.m2 mvn-retry -q -B -ntp package -DskipTests
 
 # --- runtime -------------------------------------------------------------------------------------
 FROM eclipse-temurin:21-jre-alpine

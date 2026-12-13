@@ -7,6 +7,7 @@ comune è in `vitalegi/platform-3` (privato, `docs/architecture.md`, sezione Aut
 ## Comandi
 
 - `mvn test`: test d'integrazione (verticle vero, WireMock al posto di Cognito); `mvn package`: test e `target/auth.jar`.
+- **Maven Central e 429**: CI e Dockerfile lanciano Maven con `scripts/mvn-retry.sh` (ripete solo i download rifiutati; con `MVN_CMD=./mvnw` per il wrapper) e la CI usa `actions/cache` su `~/.m2/repository` con chiave di ripiego. Test dello script: `scripts/test-mvn-retry.sh` (gira in CI).
 - `scripts/smoke-test.sh`: avvia l'immagine Docker con l'hardening del compose e la verifica.
 - Rilascio: `deploy/script/bump-version.ps1 X.Y.Z` oppure Actions → *Bump version* (vedi README, sezione Rilascio).
 
