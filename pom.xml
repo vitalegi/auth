@@ -14,7 +14,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <main.class>it.vitalegi.auth.Main</main.class>
 
-    <vertx.version>5.2.3</vertx.version>
+    <vertx.version>5.2.4</vertx.version>
     <junit.version>6.1.3</junit.version>
     <wiremock.version>3.13.2</wiremock.version>
     <assertj.version>3.27.7</assertj.version>
