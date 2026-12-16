@@ -14,14 +14,25 @@ import it.vitalegi.auth.cognito.TokenVerifier;
 import it.vitalegi.auth.config.AuthConfig;
 import it.vitalegi.auth.web.AuthHandlers;
 
-import java.time.Clock;
+import java.time.Duration;
 
 /** HTTP server. Must be deployed with {@code ThreadingModel.VIRTUAL_THREAD}. */
 public class AuthVerticle extends VerticleBase {
 
     private static final System.Logger log = System.getLogger(AuthVerticle.class.getName());
 
+    private final Duration keysRefreshInterval;
     private WebClient client;
+    private long keysTimer = -1;
+
+    public AuthVerticle() {
+        this(TokenVerifier.KEYS_REFRESH_INTERVAL);
+    }
+
+    /** {@code keysRefreshInterval}: how often the signing keys are downloaded (shorter only in tests). */
+    AuthVerticle(Duration keysRefreshInterval) {
+        this.keysRefreshInterval = keysRefreshInterval;
+    }
 
     @Override
     public Future<?> start() {
@@ -31,10 +42,12 @@ public class AuthVerticle extends VerticleBase {
                 .setUserAgent("auth-service")
                 .setFollowRedirects(false)
                 .setConnectTimeout((int) config.httpTimeout().toMillis()));
-        AuthHandlers handlers = new AuthHandlers(
-                config,
-                new CognitoClient(client, config.httpTimeout()),
-                new TokenVerifier(vertx, client, config.httpTimeout(), Clock.systemUTC()));
+        TokenVerifier verifier = new TokenVerifier(vertx, client, config.httpTimeout());
+        AuthHandlers handlers = new AuthHandlers(config, new CognitoClient(client, config.httpTimeout()), verifier);
+
+        // keys downloaded at startup and then on a timer, with or without traffic; a failure keeps the known keys
+        verifier.refresh(config.apps()).await();
+        keysTimer = vertx.setPeriodic(keysRefreshInterval.toMillis(), id -> verifier.refresh(config.apps()));
 
         Router router = Router.router(vertx);
         router.get("/health").handler(HealthCheckHandler.create(vertx)
@@ -59,6 +72,9 @@ public class AuthVerticle extends VerticleBase {
 
     @Override
     public Future<?> stop() {
+        if (keysTimer >= 0) {
+            vertx.cancelTimer(keysTimer);
+        }
         if (client != null) {
             client.close();
         }

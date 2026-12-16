@@ -11,9 +11,9 @@ import io.vertx.ext.auth.jwt.JWTAuthOptions;
 import io.vertx.ext.web.client.WebClient;
 import it.vitalegi.auth.config.AppProfile;
 
-import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,29 +23,40 @@ import java.util.function.Predicate;
 /**
  * Validates Cognito id and access tokens against the JWKS of the user pool.
  * <p>
- * Keys are cached per issuer (apps sharing a pool share the cache) and downloaded again
- * when they are older than {@link #KEYS_TTL}, so rotated keys are picked up within that time.
- * Invalid tokens never trigger a download. If a download fails the known keys keep being used
- * until the next attempt, one TTL later.
+ * Keys are cached per issuer (apps sharing a pool share the cache). They are downloaded again only by
+ * {@link #refresh}, which the verticle calls at startup and every {@link #KEYS_REFRESH_INTERVAL}, so
+ * rotated keys are picked up within that time. Validation downloads keys only for an issuer that has none
+ * yet; invalid tokens never trigger a download. If a refresh fails the known keys keep being used.
  */
 public class TokenVerifier {
 
-    static final Duration KEYS_TTL = Duration.ofMinutes(5);
+    public static final Duration KEYS_REFRESH_INTERVAL = Duration.ofMinutes(5);
     private static final System.Logger log = System.getLogger(TokenVerifier.class.getName());
 
     private final Vertx vertx;
     private final WebClient client;
     private final Duration timeout;
-    private final Clock clock;
     private final Map<String, JWTAuth> cache = new ConcurrentHashMap<>();
-    private final Map<String, Instant> lastFetchAttempt = new ConcurrentHashMap<>();
     private final Map<String, Future<JWTAuth>> inFlight = new ConcurrentHashMap<>();
 
-    public TokenVerifier(Vertx vertx, WebClient client, Duration timeout, Clock clock) {
+    public TokenVerifier(Vertx vertx, WebClient client, Duration timeout) {
         this.vertx = vertx;
         this.client = client;
         this.timeout = timeout;
-        this.clock = clock;
+    }
+
+    /**
+     * Downloads the keys of every distinct issuer of {@code apps}. Never fails: a failed download is logged
+     * and the known keys of that issuer stay in use.
+     */
+    public Future<Void> refresh(Collection<AppProfile> apps) {
+        Map<String, AppProfile> byIssuer = new LinkedHashMap<>();
+        apps.forEach(app -> byIssuer.putIfAbsent(app.issuer(), app));
+        List<Future<JWTAuth>> fetches = byIssuer.values().stream()
+                .map(app -> fetchOnce(app).onFailure(e -> log.log(System.Logger.Level.WARNING,
+                        "JWKS refresh failed for {0}: {1}", app.issuer(), e.getMessage())))
+                .toList();
+        return Future.join(fetches).<Void>mapEmpty().otherwiseEmpty();
     }
 
     /** Claims of a valid id token of {@code app} ({@code token_use=id}, {@code aud} = client id). */
@@ -72,32 +83,22 @@ public class TokenVerifier {
         JWTAuth keys = cache.get(app.issuer());
         if (keys == null) {
             keys = load(app);
-        } else if (expired(app.issuer())) {
-            try {
-                keys = load(app);
-            } catch (CognitoException e) {
-                // keep using the known keys until the next attempt
-                log.log(System.Logger.Level.WARNING, "JWKS refresh failed for {0}: {1}", app.issuer(), e.getMessage());
-            }
         }
         return tryVerify(keys, app, token).filter(accept);
     }
 
-    private boolean expired(String issuer) {
-        Instant last = lastFetchAttempt.get(issuer);
-        return last == null || !last.plus(KEYS_TTL).isAfter(clock.instant());
+    /** Fetches the keys; concurrent callers for the same issuer share one request. */
+    private Future<JWTAuth> fetchOnce(AppProfile app) {
+        String issuer = app.issuer();
+        Future<JWTAuth> fetch = inFlight.computeIfAbsent(issuer, k -> fetch(app));
+        fetch.onComplete(ar -> inFlight.remove(issuer, fetch));
+        return fetch;
     }
 
-    /** Fetches the keys; concurrent callers for the same issuer share one request. */
+    /** Keys of an issuer that has none yet, waiting for the download. */
     private JWTAuth load(AppProfile app) {
-        String issuer = app.issuer();
-        Future<JWTAuth> fetch = inFlight.computeIfAbsent(issuer, k -> {
-            lastFetchAttempt.put(issuer, clock.instant());
-            return fetch(app);
-        });
-        fetch.onComplete(ar -> inFlight.remove(issuer, fetch));
         try {
-            return fetch.await();
+            return fetchOnce(app).await();
         } catch (CognitoException e) {
             throw e;
         } catch (Exception e) {

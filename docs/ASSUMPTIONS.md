@@ -10,7 +10,7 @@ Decisioni prese durante l'implementazione. Ognuna ha una issue con etichetta `as
 | [#3](https://github.com/vitalegi/auth/issues/3) | Contratto HTTP | Body e codici di errore; `GET /config` aggiunto; logout anche in `GET` |
 | [#4](https://github.com/vitalegi/auth/issues/4) | Cookie e CSRF | Cookie confermati; protezioni CSRF da confermare |
 | [#5](https://github.com/vitalegi/auth/issues/5) | Config | https obbligatorio salvo loopback; redirect/logout URI sugli host dell'app; niente override da env |
-| [#6](https://github.com/vitalegi/auth/issues/6) | JWKS | Chiavi riscaricate almeno ogni 5 minuti; da confermare il refresh "su richiesta" invece che con un timer |
+| [#6](https://github.com/vitalegi/auth/issues/6) | JWKS | Deciso: chiavi scaricate all'avvio e poi da un timer ogni 5 minuti ([#11](https://github.com/vitalegi/auth/issues/11)). Da confermare la tolleranza di 30 secondi su `exp`/`iat` |
 | [#9](https://github.com/vitalegi/auth/issues/9) | Fuori repo | Migrazione di Pathfinder e delle altre app, setup Cognito e Caddy |
 
 ## Chiuse

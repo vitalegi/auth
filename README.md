@@ -86,6 +86,7 @@ File JSON indicato da `AUTH_CONFIG` (default `/config/config.json`). Le system p
 - `cookie.maxAgeSeconds` va allineato alla validità del refresh token impostata sull'app client.
 - La config viene validata all'avvio: URL `https` (salvo loopback), `redirectUri` e `logoutUri` sugli host dell'app. Se non è valida il processo termina.
 - Le app che condividono il pool condividono anche la cache delle JWKS. L'app con utenti esterni punta semplicemente a un altro `userPoolId`/`cognitoDomain`.
+- Le JWKS di ogni pool vengono scaricate all'avvio e poi ogni 5 minuti da un timer, anche senza traffico, così una rotazione delle chiavi su Cognito viene recepita entro 5 minuti. La validazione di un token non scarica mai le chiavi, salvo per un pool che non ne ha ancora (download fallito all'avvio). Se un download fallisce si continuano a usare le chiavi note e il servizio parte comunque.
 - Su ogni app client di Cognito vanno registrati `redirectUri` come callback URL e `logoutUri` come sign-out URL.
 
 Il file reale (`config/config.json`) è in `.gitignore`.
@@ -143,7 +144,7 @@ La CI (`.github/workflows/ci.yml`) esegue i test del servizio. Sulle PR che tocc
 
 Lo sviluppo segue il TDD.
 
-- `mvn test`: i test d'integrazione avviano il verticle vero con WireMock al posto di Cognito e una chiave RSA generata al volo; `AuthConfigTest` copre la validazione della config; `TokenVerifierTest` id e access token e la cache JWKS (TTL, rotazione, deduplica, JWKS irraggiungibile) con un clock finto.
+- `mvn test`: i test d'integrazione avviano il verticle vero con WireMock al posto di Cognito e una chiave RSA generata al volo; `AuthConfigTest` copre la validazione della config; `TokenVerifierTest` id e access token e la cache JWKS (refresh per pool, rotazione, deduplica, JWKS irraggiungibile); `AuthVerticleTest` anche il download all'avvio e il timer (con un intervallo breve).
 - `scripts/smoke-test.sh`: immagine Docker, montando la config come in produzione (gruppo `10001`, permessi `640`) e controllando utente, hardening e uscita su config non valida.
 
 ## Rilascio
