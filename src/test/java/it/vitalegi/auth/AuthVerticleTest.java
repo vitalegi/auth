@@ -30,6 +30,7 @@ import java.net.ServerSocket;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
@@ -58,12 +59,15 @@ class AuthVerticleTest {
     private static final String CO_CLIENT = "co-client";
     private static final String RT_COOKIE = "__Secure-auth_rt";
     private static final String ID_COOKIE = "__Secure-auth_id";
+    private static final String JWKS = "/pool/.well-known/jwks.json";
 
     private static WireMockServer cognito;
     private static KeyPair keys;
 
     private JWTAuth signer;
     private Vertx vertx;
+    private JsonObject config;
+    private String deploymentId;
     private WebClient client;
     private int port;
 
@@ -96,14 +100,12 @@ class AuthVerticleTest {
             port = socket.getLocalPort();
         }
         String base = cognito.baseUrl();
-        JsonObject config = new JsonObject()
+        config = new JsonObject()
                 .put("http", new JsonObject().put("port", port))
                 .put("apps", new JsonObject()
                         .put("pathfinder", app(base, PATHFINDER, PF_CLIENT))
                         .put("cosucce", app(base, COSUCCE, CO_CLIENT)));
-        await(vertx.deployVerticle(new AuthVerticle(), new DeploymentOptions()
-                .setThreadingModel(ThreadingModel.VIRTUAL_THREAD)
-                .setConfig(config)));
+        deploymentId = await(deploy(new AuthVerticle()));
         client = WebClient.create(vertx, new WebClientOptions().setFollowRedirects(false));
     }
 
@@ -316,6 +318,42 @@ class AuthVerticleTest {
         assertCleared(response);
     }
 
+    // --- signing keys --------------------------------------------------------------------------------
+
+    @Test
+    void signingKeysAreLoadedAtStartup() {
+        // both apps share the pool: one download, before any request
+        cognito.verify(1, getRequestedFor(urlEqualTo(JWKS)));
+    }
+
+    @Test
+    void signingKeysAreRefreshedPeriodicallyUntilStop() throws Exception {
+        await(vertx.undeploy(deploymentId));
+        cognito.resetRequests();
+
+        String id = await(deploy(new AuthVerticle(Duration.ofMillis(100))));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (jwksRequests() < 4 && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        assertThat(jwksRequests()).as("startup download plus periodic refreshes, without traffic").isGreaterThanOrEqualTo(4);
+
+        await(vertx.undeploy(id));
+        int afterStop = jwksRequests();
+        Thread.sleep(500);
+        assertThat(jwksRequests()).as("the timer is cancelled when the verticle stops").isEqualTo(afterStop);
+    }
+
+    @Test
+    void unreachableJwksAtStartupDoesNotPreventTheServiceFromStarting() throws Exception {
+        await(vertx.undeploy(deploymentId));
+        cognito.stubFor(get(JWKS).willReturn(aResponse().withStatus(500)));
+
+        await(deploy(new AuthVerticle()));
+
+        assertThat(await(client.get(port, "localhost", "/health").send()).statusCode()).isEqualTo(200);
+    }
+
     // --- me ------------------------------------------------------------------------------------------
 
     @Test
@@ -498,6 +536,16 @@ class AuthVerticleTest {
                     .startsWith(name + "=;")
                     .contains("Max-Age=0", "Path=/api/auth"));
         }
+    }
+
+    private Future<String> deploy(AuthVerticle verticle) {
+        return vertx.deployVerticle(verticle, new DeploymentOptions()
+                .setThreadingModel(ThreadingModel.VIRTUAL_THREAD)
+                .setConfig(config));
+    }
+
+    private static int jwksRequests() {
+        return cognito.findAll(getRequestedFor(urlEqualTo(JWKS))).size();
     }
 
     private static <T> T await(Future<T> future) throws Exception {
