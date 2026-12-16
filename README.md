@@ -170,7 +170,7 @@ pubblica e crea la release GitHub con le note generate (`.github/release.yml`) e
 
 ## Assunzioni
 
-Le decisioni ancora da confermare sono elencate in [`docs/ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), ognuna con una issue.
+Le decisioni prese durante l'implementazione, tutte confermate, sono elencate in [`docs/ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), ognuna con una issue.
 
 ## Limiti accettati
 
