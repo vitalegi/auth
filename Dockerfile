@@ -2,7 +2,7 @@
 # --- build ---------------------------------------------------------------------------------------
 # Lo stage di build gira sulla piattaforma del runner (--platform=$BUILDPLATFORM): il jar e' lo stesso per ogni
 # architettura, cosi' l'immagine linux/arm64 non compila sotto emulazione
-FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-21 AS build
+FROM --platform=$BUILDPLATFORM maven:3.10.3-eclipse-temurin-21 AS build
 # Niente dependency:go-offline: scarica circa il triplo degli artefatti (plugin e dipendenze non usati per il jar) e
 # il suo layer non servirebbe nelle release, dove la versione nel pom cambia sempre. Meno richieste a Maven Central,
 # che risponde 429 ai runner di GitHub. La cache mount evita di riscaricare tra build sulla stessa macchina.
