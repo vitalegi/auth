@@ -9,3 +9,8 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+    # one pull request (and one CI run) per week instead of one per library
+    groups:
+      maven-weekly:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
