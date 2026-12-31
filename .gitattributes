@@ -1,0 +1,8 @@
+# I file di testo restano LF anche nei checkout Windows (Prettier controlla endOfLine "lf")
+* text=auto eol=lf
+# Script eseguiti da Linux (container, CI, host): sempre LF, anche su Windows con core.autocrlf=true.
+# Con CRLF la shebang diventa "#!/bin/sh\r" e l'avvio fallisce con "exec ...: no such file or directory".
+*.sh  text eol=lf
+mvnw  text eol=lf
+# I file .cmd (wrapper Maven per Windows) restano com'erano: nessuna conversione
+*.cmd -text
