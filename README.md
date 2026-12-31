@@ -1,6 +1,6 @@
 # auth
 
-Microservizio condiviso che gestisce il login SSO con Cognito per le app personali (Pathfinder, Cosucce, Mangar, ...).
+Microservizio condiviso che gestisce il login SSO con Cognito per le app personali (Pathfinder, Spando, Spesucce, Mangar, ...).
 Le app tengono solo la validazione del JWT; scambio del code, refresh, logout e lettura dell'utente stanno qui.
 
 È lo standard per parlare con l'identity provider in tutte le app: il suo posto nell'architettura comune (percorso
@@ -95,7 +95,7 @@ Il file reale (`config/config.json`) è in `.gitignore`.
 
 **Caddy**: in ogni dominio `/api/auth/*` va al container `auth`. Caddy inoltra l'`Host` originale, che è quello che seleziona il profilo. Vedi [`Caddyfile.example`](Caddyfile.example).
 
-**Backend delle app**: validano l'access token con il supporto nativo del framework. Gli access token di Cognito non hanno `aud`, quindi il controllo va fatto sul claim `client_id` (altrimenti un token di Cosucce varrebbe anche per Pathfinder, essendo lo stesso pool).
+**Backend delle app**: validano l'access token con il supporto nativo del framework. Gli access token di Cognito non hanno `aud`, quindi il controllo va fatto sul claim `client_id` (altrimenti un token di Spando varrebbe anche per Pathfinder, essendo lo stesso pool).
 
 Quarkus (`quarkus-oidc`):
 
