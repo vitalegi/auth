@@ -3,7 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
+    # le PR che toccano solo la documentazione non fanno partire la CI
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   # richiamato dalla release (release.yml)
   workflow_call:
 
