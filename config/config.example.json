@@ -20,14 +20,14 @@
       "logoutUri": "https://pathfinder.example.com/",
       "scopes": ["openid", "email", "profile"]
     },
-    "cosucce": {
-      "hosts": ["cosucce.example.com"],
+    "esempio": {
+      "hosts": ["esempio.example.com"],
       "region": "eu-west-1",
       "userPoolId": "eu-west-1_PERSONAL",
       "cognitoDomain": "https://login.example.com",
-      "clientId": "cosucce-client-id",
-      "redirectUri": "https://cosucce.example.com/auth/callback",
-      "logoutUri": "https://cosucce.example.com/"
+      "clientId": "esempio-client-id",
+      "redirectUri": "https://esempio.example.com/auth/callback",
+      "logoutUri": "https://esempio.example.com/"
     },
     "external-app": {
       "hosts": ["external.example.com"],

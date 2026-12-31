@@ -54,9 +54,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AuthVerticleTest {
 
     private static final String PATHFINDER = "pathfinder.test";
-    private static final String COSUCCE = "cosucce.test";
+    private static final String SECOND_APP = "second.test";
     private static final String PF_CLIENT = "pf-client";
-    private static final String CO_CLIENT = "co-client";
+    private static final String SECOND_CLIENT = "second-client";
     private static final String RT_COOKIE = "__Secure-auth_rt";
     private static final String ID_COOKIE = "__Secure-auth_id";
     private static final String JWKS = "/pool/.well-known/jwks.json";
@@ -104,7 +104,7 @@ class AuthVerticleTest {
                 .put("http", new JsonObject().put("port", port))
                 .put("apps", new JsonObject()
                         .put("pathfinder", app(base, PATHFINDER, PF_CLIENT))
-                        .put("cosucce", app(base, COSUCCE, CO_CLIENT)));
+                        .put("second-app", app(base, SECOND_APP, SECOND_CLIENT)));
         deploymentId = await(deploy(new AuthVerticle()));
         client = WebClient.create(vertx, new WebClientOptions().setFollowRedirects(false));
     }
@@ -129,12 +129,12 @@ class AuthVerticleTest {
 
     @Test
     void configExposesPublicSettingsOfTheApp() throws Exception {
-        HttpResponse<Buffer> response = await(request("GET", COSUCCE, "/api/auth/config").send());
+        HttpResponse<Buffer> response = await(request("GET", SECOND_APP, "/api/auth/config").send());
         assertThat(response.statusCode()).isEqualTo(200);
         JsonObject body = response.bodyAsJsonObject();
-        assertThat(body.getString("client_id")).isEqualTo(CO_CLIENT);
+        assertThat(body.getString("client_id")).isEqualTo(SECOND_CLIENT);
         assertThat(body.getString("authorize_url")).isEqualTo(cognito.baseUrl() + "/oauth2/authorize");
-        assertThat(body.getString("redirect_uri")).isEqualTo("https://" + COSUCCE + "/auth/callback");
+        assertThat(body.getString("redirect_uri")).isEqualTo("https://" + SECOND_APP + "/auth/callback");
         assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
     }
 
@@ -308,13 +308,13 @@ class AuthVerticleTest {
     void logoutViaPostReturnsUrlAndSurvivesRevokeFailure() throws Exception {
         cognito.stubFor(post("/oauth2/revoke").willReturn(aResponse().withStatus(500)));
 
-        HttpResponse<Buffer> response = await(request("POST", COSUCCE, "/api/auth/logout")
+        HttpResponse<Buffer> response = await(request("POST", SECOND_APP, "/api/auth/logout")
                 .putHeader("Cookie", RT_COOKIE + "=the-refresh")
                 .send());
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.bodyAsJsonObject().getString("logout_url"))
-                .startsWith(cognito.baseUrl() + "/logout?client_id=" + CO_CLIENT);
+                .startsWith(cognito.baseUrl() + "/logout?client_id=" + SECOND_CLIENT);
         assertCleared(response);
     }
 
@@ -379,7 +379,7 @@ class AuthVerticleTest {
     void meRequiresAValidAccessTokenOfTheApp() throws Exception {
         String idToken = idToken(PF_CLIENT, "user-1", Instant.now().plusSeconds(600));
         List<String> invalid = List.of(
-                accessToken(CO_CLIENT, "user-1", Instant.now().plusSeconds(600)),   // another app
+                accessToken(SECOND_CLIENT, "user-1", Instant.now().plusSeconds(600)),   // another app
                 accessToken(PF_CLIENT, "user-1", Instant.now().minusSeconds(600)),  // expired
                 idToken,                                                            // not an access token
                 forgedAccessToken(),
@@ -406,7 +406,7 @@ class AuthVerticleTest {
 
         for (String idToken : List.of(
                 idToken(PF_CLIENT, "user-2", Instant.now().plusSeconds(600)),   // another user
-                idToken(CO_CLIENT, "user-1", Instant.now().plusSeconds(600)),   // another app
+                idToken(SECOND_CLIENT, "user-1", Instant.now().plusSeconds(600)),   // another app
                 idToken(PF_CLIENT, "user-1", Instant.now().minusSeconds(600)))) { // expired
             response = me(PATHFINDER, access, idToken);
             assertThat(response.statusCode()).isEqualTo(401);
