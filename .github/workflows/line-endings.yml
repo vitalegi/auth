@@ -1,0 +1,20 @@
+name: Line endings
+
+# Controllo delle terminazioni di riga (regola standard in platform-3, docs/stack.md): il workflow condiviso verifica che
+# ci sia il .gitattributes, che nessun file di testo sia committato con CRLF e che gli script abbiano eol=lf.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: line-endings-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  line-endings:
+    uses: vitalegi/platform-3-workflows/.github/workflows/line-endings.yml@main
