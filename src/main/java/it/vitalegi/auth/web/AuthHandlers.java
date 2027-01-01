@@ -65,6 +65,26 @@ public class AuthHandlers {
         ctx.next();
     }
 
+    /**
+     * Public signing keys of the pool of an app, for its backend: the app is in the path because the backend
+     * calls this service by its internal name, not by the host of the app.
+     */
+    public void jwks(RoutingContext ctx) {
+        ctx.response().putHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        String name = ctx.pathParam("app");
+        Optional<AppProfile> app = config.apps().stream().filter(a -> a.name().equals(name)).findFirst();
+        if (app.isEmpty()) {
+            error(ctx, 404, "unknown_app");
+            return;
+        }
+        try {
+            json(ctx, 200, tokens.jwks(app.get()));
+        } catch (CognitoException e) {
+            log.log(WARNING, "{0}: {1}", name, e.getMessage());
+            error(ctx, 502, "cognito_unavailable");
+        }
+    }
+
     /** Public settings the frontend needs to start the PKCE flow. */
     public void config(RoutingContext ctx) {
         AppProfile app = ctx.get(APP_KEY);

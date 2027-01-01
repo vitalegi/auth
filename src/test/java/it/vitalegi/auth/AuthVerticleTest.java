@@ -138,6 +138,63 @@ class AuthVerticleTest {
         assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
     }
 
+    // --- keys for the backends ------------------------------------------------------------------------
+
+    @Test
+    void jwksServesTheCachedKeysOfTheAppWhateverTheHost() throws Exception {
+        HttpResponse<Buffer> response = await(request("GET", "auth", "/internal/jwks/pathfinder").send());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.getHeader("Content-Type")).isEqualTo("application/json");
+        assertThat(response.bodyAsJsonObject()).isEqualTo(new JsonObject()
+                .put("keys", new JsonArray().add(jwk("kid1", (RSAPublicKey) keys.getPublic()))));
+        // only the download at startup: the endpoint does not call Cognito
+        cognito.verify(1, getRequestedFor(urlEqualTo(JWKS)));
+    }
+
+    @Test
+    void jwksOfAnUnknownAppIsNotFound() throws Exception {
+        HttpResponse<Buffer> response = await(request("GET", "auth", "/internal/jwks/other").send());
+
+        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(response.bodyAsJsonObject().getString("error")).isEqualTo("unknown_app");
+    }
+
+    @Test
+    void jwksKeepsServingTheKnownKeysWhenCognitoIsDown() throws Exception {
+        await(vertx.undeploy(deploymentId));
+        await(deploy(new AuthVerticle(Duration.ofMillis(50))));
+        cognito.stubFor(get(JWKS).willReturn(aResponse().withStatus(503)));
+        cognito.resetRequests();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (jwksRequests() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(jwksRequests()).as("failed refreshes").isGreaterThanOrEqualTo(2);
+
+        HttpResponse<Buffer> response = await(request("GET", "auth", "/internal/jwks/pathfinder").send());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.bodyAsJsonObject().getJsonArray("keys")).hasSize(1);
+    }
+
+    @Test
+    void jwksNeverLoadedIsAnErrorUntilCognitoIsBack() throws Exception {
+        await(vertx.undeploy(deploymentId));
+        cognito.stubFor(get(JWKS).willReturn(aResponse().withStatus(503)));
+        await(deploy(new AuthVerticle()));
+
+        HttpResponse<Buffer> down = await(request("GET", "auth", "/internal/jwks/pathfinder").send());
+        assertThat(down.statusCode()).isEqualTo(502);
+        assertThat(down.bodyAsJsonObject().getString("error")).isEqualTo("cognito_unavailable");
+
+        cognito.stubFor(get(JWKS).willReturn(aResponse().withBody(new JsonObject()
+                .put("keys", new JsonArray().add(jwk("kid1", (RSAPublicKey) keys.getPublic()))).encode())));
+        HttpResponse<Buffer> back = await(request("GET", "auth", "/internal/jwks/pathfinder").send());
+        assertThat(back.statusCode()).isEqualTo(200);
+        assertThat(back.bodyAsJsonObject().getJsonArray("keys")).hasSize(1);
+    }
+
     // --- callback ------------------------------------------------------------------------------------
 
     @Test

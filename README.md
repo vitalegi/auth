@@ -25,6 +25,7 @@ Tutte le risposte hanno `Cache-Control: no-store`.
 | `POST` | `/logout` | Come sopra, ma risponde `200 {"logout_url": ...}` invece del redirect |
 | `GET` | `/me` | Dati utente (`sub`, `username`, `email`, `email_verified`, `name`, `groups`). La richiesta si autentica con l'access token in `Authorization: Bearer` (`token_use=access`, `client_id` dell'app); i dati vengono dall'id token nel cookie (`token_use=id`, `aud` dell'app, stesso `sub`). Entrambi validati con le JWKS del pool. Errori: `401 missing_token`, `invalid_token`, `missing_id_token`, `invalid_id_token` |
 | `GET` | `/health` | Healthcheck (fuori da `/api/auth`, quindi non esposto da Caddy) |
+| `GET` | `/internal/jwks/<app>` | Chiavi pubbliche (JWKS) del pool dell'app, per il suo backend. Fuori da `/api/auth`, quindi solo sulla rete interna; `<app>` è il nome in `apps`, perché il backend chiama il servizio con il nome interno e non con l'host dell'app. Errori: `404 unknown_app`, `502 cognito_unavailable` se le chiavi non sono mai state caricate |
 
 Al JavaScript arriva solo l'access token, da tenere in memoria. Refresh token e id token stanno in cookie `HttpOnly` con `Path=/api/auth`, quindi viaggiano solo verso questo servizio:
 
@@ -97,10 +98,15 @@ Il file reale (`config/config.json`) è in `.gitignore`.
 
 **Backend delle app**: validano l'access token con il supporto nativo del framework. Gli access token di Cognito non hanno `aud`, quindi il controllo va fatto sul claim `client_id` (altrimenti un token di Spando varrebbe anche per Pathfinder, essendo lo stesso pool).
 
-Quarkus (`quarkus-oidc`):
+Le chiavi si possono leggere da questo servizio (`/internal/jwks/<app>`) invece che da Cognito: il backend non ha più bisogno di uscire verso internet. Le risposte arrivano dalla cache, quindi continuano anche se Cognito non risponde. Chi controlla `auth` può però far accettare token falsi a tutte le app, e un backend riavviato mentre `auth` è fermo non può validare i token.
+
+Quarkus (`quarkus-oidc`), con le chiavi servite da `auth`:
 
 ```properties
 quarkus.oidc.auth-server-url=https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_PERSONAL
+quarkus.oidc.discovery-enabled=false
+quarkus.oidc.jwks-path=http://auth:8080/internal/jwks/pathfinder
+quarkus.oidc.token.issuer=${quarkus.oidc.auth-server-url}
 quarkus.oidc.application-type=service
 quarkus.oidc.token.required-claims.client_id=pathfinder-client-id
 quarkus.oidc.token.required-claims.token_use=access

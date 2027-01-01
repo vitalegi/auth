@@ -33,11 +33,15 @@ public class TokenVerifier {
     public static final Duration KEYS_REFRESH_INTERVAL = Duration.ofMinutes(5);
     private static final System.Logger log = System.getLogger(TokenVerifier.class.getName());
 
+    /** The keys of a pool: ready to validate a token, and as downloaded. */
+    private record PoolKeys(JWTAuth verifier, JsonArray jwks) {
+    }
+
     private final Vertx vertx;
     private final WebClient client;
     private final Duration timeout;
-    private final Map<String, JWTAuth> cache = new ConcurrentHashMap<>();
-    private final Map<String, Future<JWTAuth>> inFlight = new ConcurrentHashMap<>();
+    private final Map<String, PoolKeys> cache = new ConcurrentHashMap<>();
+    private final Map<String, Future<PoolKeys>> inFlight = new ConcurrentHashMap<>();
 
     public TokenVerifier(Vertx vertx, WebClient client, Duration timeout) {
         this.vertx = vertx;
@@ -52,7 +56,7 @@ public class TokenVerifier {
     public Future<Void> refresh(Collection<AppProfile> apps) {
         Map<String, AppProfile> byIssuer = new LinkedHashMap<>();
         apps.forEach(app -> byIssuer.putIfAbsent(app.issuer(), app));
-        List<Future<JWTAuth>> fetches = byIssuer.values().stream()
+        List<Future<PoolKeys>> fetches = byIssuer.values().stream()
                 .map(app -> fetchOnce(app).onFailure(e -> log.log(System.Logger.Level.WARNING,
                         "JWKS refresh failed for {0}: {1}", app.issuer(), e.getMessage())))
                 .toList();
@@ -80,23 +84,34 @@ public class TokenVerifier {
      * @throws CognitoException if the keys of the pool were never loaded and cannot be fetched
      */
     private Optional<JsonObject> verify(AppProfile app, String token, Predicate<JsonObject> accept) {
-        JWTAuth keys = cache.get(app.issuer());
-        if (keys == null) {
-            keys = load(app);
-        }
-        return tryVerify(keys, app, token).filter(accept);
+        return tryVerify(keys(app).verifier(), app, token).filter(accept);
+    }
+
+    /**
+     * Public signing keys of the pool of {@code app}, as a JWKS document, for the backends that validate the
+     * access tokens on their own. Served from the cache, like the validation.
+     *
+     * @throws CognitoException if the keys of the pool were never loaded and cannot be fetched
+     */
+    public JsonObject jwks(AppProfile app) {
+        return new JsonObject().put("keys", keys(app).jwks());
+    }
+
+    private PoolKeys keys(AppProfile app) {
+        PoolKeys keys = cache.get(app.issuer());
+        return keys == null ? load(app) : keys;
     }
 
     /** Fetches the keys; concurrent callers for the same issuer share one request. */
-    private Future<JWTAuth> fetchOnce(AppProfile app) {
+    private Future<PoolKeys> fetchOnce(AppProfile app) {
         String issuer = app.issuer();
-        Future<JWTAuth> fetch = inFlight.computeIfAbsent(issuer, k -> fetch(app));
+        Future<PoolKeys> fetch = inFlight.computeIfAbsent(issuer, k -> fetch(app));
         fetch.onComplete(ar -> inFlight.remove(issuer, fetch));
         return fetch;
     }
 
     /** Keys of an issuer that has none yet, waiting for the download. */
-    private JWTAuth load(AppProfile app) {
+    private PoolKeys load(AppProfile app) {
         try {
             return fetchOnce(app).await();
         } catch (CognitoException e) {
@@ -126,7 +141,7 @@ public class TokenVerifier {
         return List.of();
     }
 
-    private Future<JWTAuth> fetch(AppProfile app) {
+    private Future<PoolKeys> fetch(AppProfile app) {
         return client.getAbs(app.jwksUri())
                 .timeout(timeout.toMillis())
                 .send()
@@ -138,11 +153,12 @@ public class TokenVerifier {
                     JsonArray keys = response.bodyAsJsonObject().getJsonArray("keys", new JsonArray());
                     JWTAuthOptions options = new JWTAuthOptions()
                             .setJWTOptions(new JWTOptions().setIssuer(app.issuer()).setLeeway(30));
-                    keys.stream()
+                    List<JsonObject> rsaKeys = keys.stream()
                             .map(JsonObject.class::cast)
                             .filter(k -> "RSA".equals(k.getString("kty")))
-                            .forEach(options::addJwk);
-                    JWTAuth cached = JWTAuth.create(vertx, options);
+                            .toList();
+                    rsaKeys.forEach(options::addJwk);
+                    PoolKeys cached = new PoolKeys(JWTAuth.create(vertx, options), new JsonArray(rsaKeys));
                     cache.put(app.issuer(), cached);
                     log.log(System.Logger.Level.INFO, "loaded {0} signing keys for {1}",
                             String.valueOf(options.getJwks().size()), app.issuer());
