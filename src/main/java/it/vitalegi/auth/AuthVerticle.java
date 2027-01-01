@@ -53,6 +53,9 @@ public class AuthVerticle extends VerticleBase {
         router.get("/health").handler(HealthCheckHandler.create(vertx)
                 .register("server", promise -> promise.complete(Status.OK())));
 
+        // outside the base path: reachable only from the internal network, the reverse proxy does not route it
+        router.get("/internal/jwks/:app").handler(handlers::jwks);
+
         String base = config.basePath();
         router.route(base + "/*").handler(BodyHandler.create().setBodyLimit(16 * 1024));
         router.route(base + "/*").handler(handlers::preamble);
