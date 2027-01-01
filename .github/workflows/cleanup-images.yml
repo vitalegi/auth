@@ -12,10 +12,7 @@ permissions:
 
 jobs:
   cleanup:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/delete-package-versions@v5
-        with:
-          package-name: auth
-          package-type: container
-          min-versions-to-keep: 5
+    uses: vitalegi/platform-3-workflows/.github/workflows/cleanup-images.yml@main
+    with:
+      images: auth
+      keep: 5
