@@ -1,11 +1,12 @@
 name: CI
 
+# I test girano solo sulle PR: il rilascio li ripete soltanto per le modifiche senza una PR verde (release.yml).
+# Su main, quando cambia il pom, compila senza test per riempire la cache Maven: quella di una PR non si vede dalle altre.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
+    paths:
+      - 'pom.xml'
   pull_request:
     # le PR che toccano solo la documentazione non fanno partire la CI
     paths-ignore:
@@ -37,7 +38,7 @@ jobs:
       - name: Test dello script di retry
         run: scripts/test-mvn-retry.sh
       - name: Build e test
-        run: scripts/mvn-retry.sh -B verify
+        run: scripts/mvn-retry.sh -B verify ${{ github.ref == 'refs/heads/main' && '-DskipTests' || '' }}
       - name: Salva la cache Maven
         if: always() && steps.maven-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

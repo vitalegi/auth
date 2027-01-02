@@ -142,7 +142,7 @@ Il container gira come utente non root con uid e gid `10001`, che sull'host non 
 sudo chgrp 10001 config.json && chmod 640 config.json
 ```
 
-La CI (`.github/workflows/ci.yml`) esegue i test del servizio. Sulle PR che toccano Dockerfile, pom, compose o smoke test, `build-images-check.yml` costruisce l'immagine `linux/arm64` (senza pubblicarla) e lancia lo smoke test. La release non ripete lo smoke test: ogni build dell'immagine scarica tutte le dipendenze da Maven Central, che può rispondere `429` ai runner di GitHub.
+La CI (`.github/workflows/ci.yml`) esegue i test del servizio, solo sulle PR: la release controlla che le modifiche vengano da PR con la CI verde e ripete i test solo se non è così (per esempio un commit diretto su `main`). Su `main`, quando cambia il `pom.xml`, si compila senza test per riempire la cache Maven. Sulle PR che toccano Dockerfile, pom, compose o smoke test, `build-images-check.yml` costruisce l'immagine `linux/arm64` (senza pubblicarla) e lancia lo smoke test. La release non ripete lo smoke test: ogni build dell'immagine scarica tutte le dipendenze da Maven Central, che può rispondere `429` ai runner di GitHub.
 
 [`docker-compose.yml`](docker-compose.yml) applica le [convenzioni comuni degli stack Docker](https://github.com/vitalegi/platform-3/blob/main/docs/architecture.md#convenzioni-degli-stack-docker): `read_only`, `cap_drop: ALL`, `no-new-privileges`, `mem_limit` basso, `tmpfs` su `/tmp`, healthcheck e `restart: unless-stopped`.
 
@@ -169,10 +169,11 @@ controlla che il repository sia su `main`, pulito e allineato e che il tag sia l
 pubblica e crea la release GitHub con le note generate (`.github/release.yml`) e l'elenco in allegato. Servono `git`,
 `gh` (autenticato) e Maven.
 
-**Immagine**: il tag `vX.Y.Z` avvia `.github/workflows/release.yml` (CI, build `linux/arm64`, scansione Trivy, push su
+**Immagine**: il tag `vX.Y.Z` avvia `.github/workflows/release.yml` (controllo della CI delle PR, build `linux/arm64`, scansione Trivy, push su
 `ghcr.io/vitalegi/auth:X.Y.Z`, senza `latest`) con il workflow condiviso `build-image.yml` di `platform-3-workflows`.
 `build-images-check.yml` costruisce l'immagine senza pubblicarla sulle PR che toccano `Dockerfile` o `pom.xml`;
-`cleanup-images.yml` tiene le ultime 5 versioni. Sul Raspberry lo stack è in `platform-3` (`stacks/auth`): `release.sh X.Y.Z`.
+`cleanup-images.yml` tiene le ultime 5 versioni. Il segreto `DOCKERHUB_TOKEN` (in Actions e in Dependabot, sola lettura,
+facoltativo) evita il limite dei download anonimi da Docker Hub. Sul Raspberry lo stack è in `platform-3` (`stacks/auth`): `release.sh X.Y.Z`.
 
 ## Assunzioni
 
